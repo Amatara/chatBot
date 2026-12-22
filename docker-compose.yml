@@ -1,14 +1,11 @@
 services:
   backend:
     build: ./backend
-    # Единственный .env — в корне проекта; его же читает локальный uvicorn.
     env_file:
       - path: ./.env
         required: false
     extra_hosts:
-      # Чтобы backend-контейнер мог обратиться к локальному LLM-серверу на хосте:
-      # LM Studio:  LLM_BASE_URL=http://host.docker.internal:1234/v1
-      # Ollama:     LLM_BASE_URL=http://host.docker.internal:11434/v1
+      # host-gateway: доступ контейнера к LLM на хосте (host.docker.internal:1234/v1 — LM Studio, :11434/v1 — Ollama).
       - "host.docker.internal:host-gateway"
     environment:
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}

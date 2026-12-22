@@ -131,9 +131,8 @@ URGENT_RECOMMENDATION_TEXT = (
     "вызовите экстренную помощь."
 )
 
-# Детерминированная гарантия для сценария «не уверен»: независимо от того,
-# что написала LLM в explanation, в ответе всегда однозначно говорится об
-# очном приёме. Добавляется только если «очный» уже не упомянут.
+# Детерминированная гарантия для «не уверен»: независимо от explanation LLM,
+# всегда однозначно рекомендуем очный приём (если «очный» уже не упомянут).
 UNCERTAIN_IN_PERSON_TEXT = (
     "Поскольку данных недостаточно для предварительной оценки, однозначно "
     "рекомендую обратиться к врачу для очного приёма."
@@ -160,12 +159,8 @@ def build_assistant_reply(analysis: LLMAnalysis) -> str:
         parts.append(explanation)
     else:
         parts.append(CLASSIFICATION_TEXTS.get(analysis.classification, CLASSIFICATION_TEXTS["uncertain"]))
-    # Гарантия сценария «не уверен»: однозначно рекомендуем очный приём,
-    # даже если explanation от LLM об этом не говорит. Перед вопросами,
-    # чтобы рекомендация не терялась в опросе. Подавляем только при
-    # точной фразе «очного приёма»/«очный приём»: «очного осмотра»
-    # недостаточно, иначе гарантия не сработает и у fallback-текста
-    # классификации тоже.
+    # Перед вопросами, чтобы рекомендация не терялась в опросе. Подавляем
+    # только при точной фразе «очного приёма»/«очный приём» — «очного осмотра» недостаточно.
     joined = "\n\n".join(parts).lower()
     if (
         analysis.classification == "uncertain"
@@ -198,8 +193,7 @@ def build_assistant_reply(analysis: LLMAnalysis) -> str:
     return "\n\n".join(parts)
 
 
-# Страховочный опрос: ключевые пункты в порядке приоритета.
-# (concept в accumulated_symptoms, тема, вопрос)
+# Страховочный опрос в порядке приоритета: (concept в accumulated_symptoms, тема, вопрос)
 _FALLBACK_CHECKLIST: tuple[tuple[Optional[str], str, str], ...] = (
     ("temperature", "temperature", "Какая у вас сейчас температура?"),
     ("muscle_pain", "muscle_pain", "Есть ли ломота или боль в мышцах и суставах?"),
@@ -214,9 +208,8 @@ _FALLBACK_CHECKLIST: tuple[tuple[Optional[str], str, str], ...] = (
 )
 
 
-# Единая таблица тем вопросов: (ключ темы, concept в accumulated_symptoms,
-# фрагменты-стеммы). Используется и fallback-опросом, и фильтром заданных
-# вопросов, чтобы темы не расходились между ними.
+# Единая таблица тем: (ключ темы, concept в accumulated_symptoms, стеммы).
+# Используется и fallback-опросом, и фильтром заданных вопросов, чтобы темы не расходились.
 _QUESTION_TOPICS: tuple[tuple[str, Optional[str], tuple[str, ...]], ...] = (
     ("temperature", "temperature", ("температур",)),
     ("cough", "cough", ("каш",)),
@@ -335,7 +328,6 @@ def filter_asked_questions(
     return kept
 
 
-# Номера экстренной помощи, печатаемые в safety-сообщениях:
 # 112 — общий (ЕС), 103 — скорая помощь РФ. Фиксированы, не настраиваются
 # через env: номера — константа домена, а не конфигурация развёртывания.
 EMERGENCY_NUMBERS: list[str] = ["112", "103"]

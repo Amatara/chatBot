@@ -52,6 +52,5 @@ def test_record_analysis_accumulates_user_current_symptoms():
     manager.record_analysis(session, parser.parse("У меня температура и кашель"))
     assert session.accumulated_symptoms["temperature"].status == "present"
     assert session.accumulated_symptoms["cough"].status == "present"
-    # Симптом другого человека не накапливается как симптом пользователя.
     manager.record_analysis(session, parser.parse("У моего мужа одышка"))
     assert "shortness_of_breath" not in session.accumulated_symptoms

@@ -57,8 +57,6 @@ class LLMService:
     def provider(self) -> str:
         return self.settings.effective_llm_provider
 
-    # --- HTTP -----------------------------------------------------------
-
     def _client(self) -> httpx.AsyncClient:
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if self.settings.llm_api_key:
@@ -131,9 +129,7 @@ class LLMService:
         reasoning_effort = self._reasoning_effort()
         if reasoning_effort is not None:
             payload["reasoning_effort"] = reasoning_effort
-        # LM Studio отклоняет response_format={"type": "json_object"} (HTTP 400:
-        # допускаются только json_schema/text). Для него строгий JSON
-        # обеспечивается системным промптом и устойчивым _extract_json.
+        # LM Studio отклоняет response_format json_object (HTTP 400); строгий JSON — через промпт и _extract_json.
         if self.provider != "lmstudio":
             payload["response_format"] = {"type": "json_object"}
         return payload
@@ -149,16 +145,13 @@ class LLMService:
                 data = response.json()
                 content = data["choices"][0]["message"]["content"]
                 if not isinstance(content, str) or not content.strip():
-                    # Reasoning-модель могла потратить весь бюджет токенов
-                    # на reasoning_content без content — пустой ответ
-                    # временный, повторяем запрос как при других
-                    # транзиентных ошибках, а не сдаёмся сразу.
+                    # Пустой ответ: reasoning-модель могла потратить весь бюджет
+                    # токенов на reasoning_content — повторяем, а не сдаёмся сразу.
                     if attempt < self.settings.llm_max_retries:
                         await asyncio.sleep(0.5 * (attempt + 1))
                         continue
                     raise LLMResponseError("Пустой ответ LLM.")
-                # Сервер возвращает только продолжение prefill — дописываем
-                # начало обратно, если модель его сама не вернула.
+                # Сервер возвращает только продолжение prefill — дописываем начало, если модель его не вернула.
                 prefill = self._thinking_prefill(messages)
                 if prefill is not None and not content.lstrip().startswith("{"):
                     content = prefill + content
@@ -181,7 +174,6 @@ class LLMService:
     async def chat_stream(self, messages: list[dict]) -> AsyncIterator[str]:
         """Streaming: поочередно отдаёт фрагменты сырого ответа LLM."""
         if self.provider == "mock":
-            # Mock-провайдер отдаёт готовый JSON фрагментами (для демо/тестов).
             text = json.dumps(self._mock_payload(messages), ensure_ascii=False)
             for chunk in re.findall(r".{1,12}", text):
                 yield chunk
@@ -205,8 +197,7 @@ class LLMService:
                         except (json.JSONDecodeError, KeyError, IndexError, TypeError):
                             continue
                         if delta:
-                            # Сервер не возвращает prefill в потоке — отдаём
-                            # его первым, чтобы буфер стрима оставался JSON.
+                            # Сервер не возвращает prefill в потоке — отдаём его первым, чтобы буфер оставался JSON.
                             if prefill is not None and not delta.lstrip().startswith("{"):
                                 yield prefill
                             prefill = None
@@ -220,8 +211,6 @@ class LLMService:
         if self.provider == "mock":
             return self._mock_payload(messages)
         return await self._request_json(messages)
-
-    # --- Mock-провайдер (демо без API-ключа) -----------------------------
 
     def _mock_payload(self, messages: list[dict]) -> dict:
         """Детерминированная демонстрационная логика по контексту запроса.
@@ -250,7 +239,6 @@ class LLMService:
         elif symptoms and not flu_hits:
             classification, questions = "not_flu_like", []
         else:
-            # Недостаточно данных (в т.ч. симптомов ещё не сообщали): пакет вопросов.
             classification = "uncertain"
             questions = [
                 "Как давно появились симптомы?",

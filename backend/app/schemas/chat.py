@@ -22,7 +22,6 @@ class SessionState(BaseModel):
 
     session_id: str
     history: list[ChatMessage] = Field(default_factory=list)
-    # Накопленные признаки: concept -> последнее значимое обнаружение.
     accumulated_symptoms: dict[str, DetectedSymptom] = Field(default_factory=dict)
     processed_message_ids: set[str] = Field(default_factory=set)
     emergency_mode: bool = False
@@ -36,13 +35,11 @@ class SessionState(BaseModel):
     pregnancy: Optional[bool] = None
     chronic_conditions: list[str] = Field(default_factory=list)
     immunocompromised: bool = False
-    # Темы вопросов, уже фактически заданных пользователю на прошлых ходах
-    # (ключи таблицы тем в response_generator). Явное состояние, а не
-    # только поиск по истории: не зависит от усечения истории.
+    # Темы вопросов, уже заданных на прошлых ходах. Явное состояние, а не
+    # поиск по истории: не зависит от её усечения.
     asked_question_topics: set[str] = Field(default_factory=set)
-    # Число ходов, на которых LLM вернула валидный анализ. Backstop
-    # «не продлевать uncertain» считается только по ним, а не по всем
-    # сообщениям пользователя (уточнения и недоступность LLM не ход LLM).
+    # Ходы, на которых LLM вернула валидный анализ; backstop «не продлевать
+    # uncertain» считается только по ним.
     llm_turn_count: int = 0
     created_at: float = 0.0
     updated_at: float = 0.0

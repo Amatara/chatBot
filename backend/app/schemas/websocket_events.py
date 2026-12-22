@@ -7,9 +7,6 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 
-# --- Входящие ---
-
-
 class UserMessage(BaseModel):
     type: Literal["user_message"] = "user_message"
     message_id: str = Field(..., min_length=1, max_length=128)
@@ -27,9 +24,6 @@ class ResyncMessage(BaseModel):
 
 
 IncomingEvent = UserMessage | ResetMessage | ResyncMessage
-
-
-# --- Исходящие ---
 
 
 class ProcessingEvent(BaseModel):

@@ -63,7 +63,7 @@ def test_analyzer_stream_parses_final_json():
         deltas = []
         async for delta in analyzer.stream(_session(), "кашель", {"symptoms_present": ["cough"]}):
             deltas.append(delta)
-        assert deltas  # потоковые фрагменты получены
+        assert deltas
         assert analyzer.last_analysis is not None
         assert analyzer.last_analysis.classification == "flu_like"
 

@@ -1,9 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// В dev-режиме Vite проксирует /api и /ws на backend (localhost:8000).
-// В production nginx выполняет тот же прокси — браузер всегда ходит
-// на свой origin, а адрес backend внутри Docker-сети не попадает в браузер.
+// Прокси на свой origin: в dev — Vite, в production — nginx, чтобы адрес backend в Docker-сети не попадал в браузер.
 export default defineConfig({
   plugins: [react()],
   server: {

@@ -28,8 +28,6 @@ class ConversationManager:
         self._sessions: dict[str, SessionState] = {}
         self._lock = threading.Lock()
 
-    # --- CRUD ----------------------------------------------------------
-
     def get_or_create(self, session_id: str) -> tuple[SessionState, bool]:
         """Возвращает существующую сессию или создаёт новую. bool — создана ли новая."""
         now = time.time()
@@ -69,8 +67,6 @@ class ConversationManager:
                 del self._sessions[sid]
         return len(expired)
 
-    # --- Дедупликация ---------------------------------------------------
-
     @staticmethod
     def is_duplicate(session: SessionState, message_id: str) -> bool:
         return message_id in session.processed_message_ids
@@ -78,8 +74,6 @@ class ConversationManager:
     @staticmethod
     def mark_processed(session: SessionState, message_id: str) -> None:
         session.processed_message_ids.add(message_id)
-
-    # --- История и накопление симптомов --------------------------------
 
     @staticmethod
     def add_message(session: SessionState, role: str, content: str, message_id: Optional[str] = None) -> None:
@@ -132,8 +126,6 @@ class ConversationManager:
         if analysis.immunocompromised:
             session.immunocompromised = True
         session.updated_at = time.time()
-
-    # --- Экстренный режим ------------------------------------------------
 
     @staticmethod
     def set_emergency(session: SessionState, danger_type: str, subject: str = "user") -> None:

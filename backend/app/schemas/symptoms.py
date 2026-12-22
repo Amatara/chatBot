@@ -7,9 +7,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-# Верхняя граница пакета вопросов за один ход: 3–4 независимых вопроса
-# (см. системный промпт). Больше — утомляет пользователя и повышает риск
-# пропусков; один — затягивает опрос на 7+ обменов.
+# Верхняя граница пакета вопросов за один ход: 3–4 независимых вопроса (см. системный промпт).
+# Больше — утомляет пользователя и повышает риск пропусков; один — затягивает опрос.
 MAX_QUESTIONS_PER_TURN = 4
 
 _QUESTION_MARKER_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*")
@@ -63,8 +62,6 @@ class LLMAnalysis(BaseModel):
     duration: Optional[str] = None
     temperature: Optional[str] = None
     missing_information: list[str] = Field(default_factory=list)
-    # Пакет независимых уточняющих вопросов за один ход (3–4, см. промпт).
-    # Пустой массив — вопросов нет (в т.ч. на финальном ходе).
     next_questions: list[str] = Field(default_factory=list)
     recommendation: Literal["in_person_doctor_visit", "urgent_medical_help"]
     explanation: str = ""

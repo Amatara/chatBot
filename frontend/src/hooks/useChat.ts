@@ -32,10 +32,8 @@ export function useChat() {
         setIsTyping(true);
         break;
       case 'assistant_delta': {
-        // Дельты основного LLM — сырой JSON, который пользователю не
-        // показываем: держим пустой плейсхолдер с точками печатания
-        // (ChatMessage: streaming && !text), а финальный assistant_message
-        // заменит его готовым текстом.
+        // Дельты — сырой JSON, пользователю не показываем: держим пустой
+        // streaming-плейсхолдер, финальный assistant_message заменит его.
         setIsTyping(false);
         setMessages((prev) => {
           const streamingId = streamingMessageIdRef.current;
@@ -137,8 +135,7 @@ export function useChat() {
       const trimmed = text.trim();
       if (!trimmed || status !== 'open' || safetyAlert || isWaiting || sendingRef.current) return false;
       const messageId = crypto.randomUUID();
-      // Сначала отправляем, и только при успехе показываем оптимистичное
-      // сообщение: неудача не должна оставлять фантом в истории.
+      // Оптимистичное сообщение — только после успешной отправки, иначе фантом в истории.
       if (!socketRef.current?.sendUserMessage(messageId, trimmed)) {
         setErrorText('Нет соединения с сервером. Попробуйте ещё раз через несколько секунд.');
         return false;
@@ -154,7 +151,7 @@ export function useChat() {
     [status, safetyAlert, isWaiting],
   );
 
-  // Сбрасываем синхронный гарард при любом завершении ожидания.
+  // Сбрасываем синхронный guard при завершении ожидания.
   useEffect(() => {
     if (!isWaiting) sendingRef.current = false;
   }, [isWaiting]);

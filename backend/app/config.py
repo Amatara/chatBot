@@ -19,7 +19,6 @@ class Settings(BaseSettings):
         env_file=_ROOT_ENV_FILE, env_file_encoding="utf-8", extra="ignore"
     )
 
-    # --- LLM ---
     llm_provider: str = "openai"  # openai | ollama | lmstudio | mock
     llm_model: str = "gpt-4o-mini"
     llm_api_key: str = ""
@@ -28,37 +27,24 @@ class Settings(BaseSettings):
     llm_max_retries: int = 2
     llm_max_tokens: int = 3072  # запас для reasoning-моделей (LM Studio и др.)
     llm_streaming: bool = True
-    # Усилие «размышлений» (reasoning_effort в OpenAI-совместимом API).
-    # Reasoning-модели иначе тратят большую часть времени и бюджета
-    # токенов на reasoning_content вместо ответа, поэтому по умолчанию
-    # "auto": LM Studio — "high", Ollama — "none", OpenAI gpt-5* —
-    # "none", o-серия — "low". Явное значение (none | minimal | low |
-    # medium | high) переопределяет auto; пустая строка — не отправлять
-    # параметр вовсе. При включённом llm_disable_thinking effort не
-    # имеет эффекта: prefill обходит reasoning полностью, но значение
-    # сохраняется на случай отключения prefill.
+    # "auto": LM Studio — "high", Ollama/OpenAI gpt-5* — "none", o-серия — "low"; явное значение
+    # (none | minimal | low | medium | high) переопределяет, пустая строка — не отправлять;
+    # при llm_disable_thinking не имеет эффекта.
     llm_reasoning_effort: str = "auto"
-    # Полностью отключать thinking у reasoning-модели prefill-ом начала
-    # ответа ("{"): модель продолжает JSON вместо генерации think-блока.
-    # Работает только для локальных провайдеров (lmstudio/ollama), где
-    # сервер не возвращает prefill в ответ — поэтому сервис дописывает
-    # его обратно при парсинге. Для OpenAI prefill не отправляется.
+    # Prefill начала ответа ("{") отключает think-блок reasoning-модели: модель продолжает JSON.
+    # Только локальные провайдеры (lmstudio/ollama): сервис дописывает prefill обратно при парсинге;
+    # OpenAI prefill не получает.
     llm_disable_thinking: bool = True
 
-    # --- NLP ---
     nlp_mode: str = "rules"  # rules | transformer
     nlp_model_name: str = ""
 
-    # --- Безопасность / экстренная помощь ---
-    # Номера экстренной помощи захардкожены в response_generator.EMERGENCY_NUMBERS
-    # (112 — ЕС/общий, 103 — российская скорая помощь), настраивать через env не нужно.
-    # Порог «высокой» температуры. Вынесен в конфигурацию: значение должно
-    # подтверждаться медицинским источником и не является медицинской рекомендацией.
+    # Номера экстренной помощи захардкожены в response_generator.EMERGENCY_NUMBERS (112, 103) и не настраиваются через env.
+    # Порог «высокой» температуры; значение подтверждается медицинским источником
+    # и не является медицинской рекомендацией.
     high_temp_threshold_c: float = 38.0
-    # Высокая температура дольше этого числа дней — опасный признак.
     fever_duration_danger_days: int = 3
 
-    # --- Сессии и безопасность API ---
     session_ttl_seconds: int = 3600
     max_message_length: int = 2000
     rate_limit_per_minute: int = 30

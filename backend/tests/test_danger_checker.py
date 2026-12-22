@@ -87,5 +87,4 @@ def test_emergency_mode_persists_after_setting():
     manager.record_analysis(session, analysis)
     assert checker.check(analysis, session).danger_detected
     ConversationManager.set_emergency(session, "shortness_of_breath")
-    # Повторная проверка на обычном сообщении не снимает экстренный режим.
     assert session.emergency_mode is True

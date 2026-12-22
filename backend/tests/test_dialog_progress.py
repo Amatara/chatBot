@@ -35,8 +35,6 @@ def _by_concept(analysis, concept):
     return None
 
 
-# --- NLP: onset и длительность ---------------------------------------------
-
 def test_parse_pair_days_ago_is_gradual_with_duration_two(parser):
     analysis = parser.parse("пару дней назад заболел. Кашля нет. Горло болит.")
     assert analysis.onset_speed == "gradual"
@@ -76,8 +74,6 @@ def test_decimal_temperature_not_split(parser):
     assert "37.6" in temp.evidence
 
 
-# --- NLP: возраст, беременность, хронические болезни, иммунитет ------------
-
 def test_age_and_chronic_condition(parser):
     analysis = parser.parse("Мне 65 лет, у меня астма, насморк и заложен нос")
     assert analysis.age_years == 65
@@ -104,8 +100,6 @@ def test_extractor_propagates_new_fields(parser):
     assert extracted["age_years"] == 65
     assert "астма" in extracted["chronic_conditions"]
 
-
-# --- Накопление в SessionState ----------------------------------------------
 
 def test_record_analysis_accumulates_onset_duration_age(parser):
     session = SessionState(session_id="s1")
@@ -140,7 +134,6 @@ def test_build_messages_mentions_asked_and_known_topics_human_readably(parser):
     user_text = "Температура 37.6"
     messages = build_messages(session, user_text, {})
     blob = "\n".join(m["content"] for m in messages)
-    # Человекочитаемый блок: уже заданные темы и известные факты.
     assert "[Уже спрошено и уже известно" in blob
     assert "Уже заданные темы: температура, кашель." in blob
     assert "боль в горле — есть" in blob
@@ -156,8 +149,6 @@ def test_build_messages_coverage_block_for_fresh_session():
     assert "[Уже спрошено и уже известно" in blob
     assert "Пока ничего не известно" in blob
 
-
-# --- Защита от переспроса ----------------------------------------------------
 
 def test_known_topics_duration_closes_onset_speed():
     session = SessionState(session_id="s4", symptom_duration_days_max=7)
@@ -245,8 +236,6 @@ def test_fallback_skips_onset_and_risk_when_known_topics():
     assert not any("внезап" in q for q in lowered)
     assert not any("хронич" in q for q in lowered)
 
-
-# --- WebSocket: переспрос и лимит ходов -------------------------------------
 
 class FakeLLMService:
     def __init__(self, payload):
@@ -390,15 +379,12 @@ def test_backstop_counts_only_llm_turns_not_clarification(make_client):
         _send(ws, "С дыханием что-то странное")
         _collect(ws, "clarification_required", max_events=200)
         assert fake.calls == 0
-        # Второй ход пользователя, но первый ход LLM — опрос продолжается.
         _send(ws, "Мне нехорошо")
         events = _collect(ws, "assistant_message", max_events=200)
         assert events[-1]["conversation_finished"] is False
-        # Третий ход пользователя, второй ход LLM — ещё не backstop.
         _send(ws, "Температура 37.6")
         events = _collect(ws, "assistant_message", max_events=200)
         assert events[-1]["conversation_finished"] is False
-        # Четвёртый ход пользователя, третий ход LLM — backstop срабатывает.
         _send(ws, "Ломоты нет")
         events = _collect(ws, "assistant_message", max_events=200)
         assert events[-1]["conversation_finished"] is True

@@ -16,9 +16,6 @@ from app.services.response_generator import (
 )
 
 
-# --- Оба экстренных номера ---------------------------------------------------
-
-
 def test_build_safety_reply_lists_both_emergency_numbers():
     reply = build_safety_reply("shortness_of_breath")
     assert "112 и 103" in reply
@@ -34,9 +31,6 @@ def test_build_emergency_reminder_lists_both_numbers():
     assert "112 и 103" in reply
 
 
-# --- «Не уверен»: однозначная рекомендация очного приёма ---------------------
-
-
 def test_uncertain_reply_recommends_in_person_visit_even_with_llm_explanation():
     analysis = LLMAnalysis(
         classification="uncertain",
@@ -45,7 +39,7 @@ def test_uncertain_reply_recommends_in_person_visit_even_with_llm_explanation():
         next_questions=["Есть ли ломота в мышцах?"],
     )
     reply = build_assistant_reply(analysis)
-    assert "Пока известно" in reply  # explanation от LLM сохраняется
+    assert "Пока известно" in reply
     assert "очного приёма" in reply
 
 

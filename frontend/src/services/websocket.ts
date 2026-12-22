@@ -20,7 +20,6 @@ export function resetStoredSessionId(): string {
   try {
     localStorage.setItem(SESSION_STORAGE_KEY, created);
   } catch {
-    /* localStorage недоступен — сессия живёт только в памяти */
   }
   return created;
 }
@@ -60,8 +59,7 @@ export class ChatSocket {
     socket.onopen = () => {
       this.reconnectAttempts = 0;
       this.onStatusChange('open');
-      // Запрашиваем восстановление: пустая сессия получит приветствие,
-      // экстренная — повторное предупреждение и блокировку ввода.
+      // resync: пустая сессия получит приветствие, экстренная — повторное предупреждение и блокировку ввода.
       if (this.socket?.readyState === WebSocket.OPEN) {
         this.socket.send(JSON.stringify({ type: 'resync' }));
       }
@@ -72,7 +70,6 @@ export class ChatSocket {
         const event = JSON.parse(raw.data) as ServerEvent;
         this.onEvent(event);
       } catch {
-        // Некорректные данные от сервера игнорируем, соединение не разрываем.
       }
     };
 
@@ -92,9 +89,7 @@ export class ChatSocket {
       }
     };
 
-    socket.onerror = () => {
-      // onclose обработает переподключение.
-    };
+    socket.onerror = () => {};
   }
 
   sendUserMessage(messageId: string, text: string): boolean {

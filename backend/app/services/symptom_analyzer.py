@@ -38,8 +38,7 @@ def _accumulated_context(session: SessionState) -> dict:
     }
 
 
-# Человекочитаемые подписи тем вопросов и накопленных признаков для блока
-# «уже спрошено / уже известно». Порядок — порядок приоритета опроса.
+# Порядок — приоритет опроса.
 _TOPIC_LABELS: tuple[tuple[str, str], ...] = (
     ("temperature", "температура"),
     ("cough", "кашель"),
@@ -100,8 +99,7 @@ def _covered_topics_text(session: SessionState) -> str:
     if session.immunocompromised:
         known.append("иммунитет ослаблен")
     if session.symptom_duration_days_max is not None:
-        # Длительность — косвенный ответ о времени начала: пользователь уже
-        # сказал, когда заболел, вопрос о внезапности не переспрашиваем.
+        # Длительность уже говорит о времени начала — внезапность не переспрашиваем.
         lines.append(
             f"Пользователь уже сказал, когда заболел: симптомы длятся "
             f"{session.symptom_duration_days_max} дн. — вопрос о внезапности "
@@ -121,8 +119,7 @@ def build_messages(
 ) -> list[dict]:
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
     history_items = session.history[-12:]
-    # WebSocket добавляет текущее сообщение в историю до вызова анализатора;
-    # не дублируем его — финальный user-ход ниже уже содержит текст.
+    # WebSocket уже добавил текущее сообщение в историю — не дублируем его.
     if history_items and history_items[-1].role == "user" and history_items[-1].content == user_text:
         history_items = history_items[:-1]
     for item in history_items:
@@ -169,14 +166,12 @@ class SymptomAnalyzer:
                 yield delta
         except (LLMUnavailableError, LLMError):
             raise
-        except Exception as exc:  # сетевые ошибки при streaming
+        except Exception as exc:
             raise LLMUnavailableError(f"LLM недоступна: {exc}") from exc
         full_text = "".join(buffer)
         if not full_text.strip():
-            # Reasoning-модель могла потратить бюджет токенов на
-            # reasoning_content без единого content-дельты. Один повтор
-            # не-стриминговым запросом (у него есть повторы при временных
-            # ошибках) вместо технического ответа пользователю.
+            # Reasoning-модель могла потратить бюджет токенов на reasoning_content
+            # без единого content-дельты — повторяем не-стриминговым запросом.
             logger.warning("Streaming LLM returned no content; retrying non-streaming.")
             try:
                 self.last_analysis = LLMAnalysis.model_validate(await self.llm.chat(messages))

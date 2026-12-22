@@ -22,9 +22,6 @@ from typing import Optional
 from ..config import Settings, get_settings
 from ..schemas.symptoms import DetectedSymptom, NLPAnalysis
 
-# --- Константы --------------------------------------------------------
-
-# Обычные опечатки / разговорные варианты -> нормализованная форма.
 TYPO_CORRECTIONS: dict[str, str] = {
     "температураа": "температура",
     "температ": "температура",
@@ -57,8 +54,7 @@ ORDINAL_DAY_WORDS: dict[str, int] = {
 
 CONJUNCTIONS = {"и", "но", "а", "или"}
 
-# Слова степени/интенсивности: «не» перед ними не отрицает наличие симптома
-# («не сильная одышка», «не очень тяжело дышать» — симптом есть).
+# «не» перед словами степени не отрицает симптом: «не сильная одышка».
 DEGREE_WORDS = {
     "сильная", "сильный", "сильные", "сильно", "очень", "особо", "совсем",
     "сильнее", "сильной", "сильный", "сильная",
@@ -77,7 +73,6 @@ HYPOTHETICAL_MARKERS = {
 }
 CURRENT_MARKERS = {"сейчас", "сегодня", "держится", "продолжается"}
 
-# Маркеры субъекта: другой человек (включая местоимения).
 OTHER_SUBJECT_MARKERS = [
     "у моего мужа", "у мужа", "у жены", "у моего сына", "у сына",
     "у дочери", "у моего ребёнка", "у ребёнка", "у ребенка", "у мамы", "у папы",
@@ -90,9 +85,8 @@ OTHER_SUBJECT_MARKERS = [
 USER_SUBJECT_MARKERS = [
     "у меня", "меня", "мне", "мой", "моя", "мое", "моего", "моей", "я",
 ]
-# Явные (не местоименные) маркеры другого человека — для фильтра длительности
-# лихорадки: «Она держится четвёртый день» (она = температура) не должно
-# отсекаться, а «у сына высокая температура 4 дня» — должно.
+# Только явные маркеры другого человека для фильтра лихорадки:
+# «она держится…» (температура) не отсекается, «у сына … 4 дня» — отсекается.
 OTHER_EXPLICIT_MARKERS = [
     "у мужа", "у жены", "у сына", "у дочери", "у ребёнка", "у ребенка",
     "у мамы", "у папы", "у брата", "у сестры", "у друга", "у подруги",
@@ -100,9 +94,7 @@ OTHER_EXPLICIT_MARKERS = [
     "ребёнка", "ребенка", "мамы", "папы", "брата", "сестры",
 ]
 
-# --- Триггеры понятий ---------------------------------------------------
-
-# Положительные идиомы одышки: «не» в них не является отрицанием.
+# В этих идиомах «не» не является отрицанием.
 BREATHING_POSITIVE_IDIOMS = [
     "не хватает воздуха", "не хватает дыхания", "нехватка воздуха",
     "не могу дышать", "не могу нормально дышать", "не могу вдохнуть",
@@ -162,13 +154,11 @@ NASAL_CONGESTION_TRIGGERS = [
     "нос заложен", "закладывает нос", "течёт из носа", "течет из носа",
     "капает из носа", "сопли", "заложен",
 ]
-# Неоднозначные формулировки про дыхание (требуют уточнения).
 BREATHING_AMBIGUOUS = [
     "с дыханием что-то странное", "с дыханием что-то не так", "что-то странное с дыханием",
     "дыхание какое-то странное", "дыхание не такое", "что-то с дыханием",
     "не знаю, что с дыханием", "дыхание изменилось", "с дыханием что-то",
     "дыхание как-то не то", "что-то не так с дыханием",
-    # Глагольные формулировки той же неоднозначности.
     "дышать как-то странно", "странно дышать", "дышать не так",
     "как-то странно дышать", "дышать как-то не так",
 ]
@@ -185,9 +175,6 @@ CLARIFICATION_CONFUSION = "Уточните, пожалуйста: вы сейч
 _TOKEN_RE = re.compile(r"[а-яa-z]+|\d+(?:[.,]\d+)?")
 
 
-# --- Утилиты ------------------------------------------------------------
-
-
 def _normalize(text: str) -> str:
     """Приведение к нижнему регистру, ё->е, схлопывание пробелов, опечатки."""
     normalized = text.lower().replace("ё", "е").replace("Ё", "е")
@@ -200,7 +187,7 @@ def _normalize(text: str) -> str:
 @dataclass
 class _Token:
     text: str
-    start: int  # позиция в символах
+    start: int
     end: int
 
 
@@ -239,7 +226,6 @@ def _is_negated(before: list[str], after: list[str]) -> bool:
 
     before/after — токены той же клаузы до/после триггера (до 3 и 4 токенов).
     """
-    # Отрицание перед триггером: идём от ближайшего токена к дальнему.
     for i in range(len(before) - 1, -1, -1):
         token = before[i]
         if token in CONJUNCTIONS or _is_concept_stem(token):
@@ -249,15 +235,14 @@ def _is_negated(before: list[str], after: list[str]) -> bool:
         if token == "не":
             nxt = before[i + 1] if i + 1 < len(before) else None
             if nxt is None:
-                return True  # «не» вплотную к триггер: «не кашляю»
+                return True
             if nxt in POSITIVE_IDIOM_NEXT or nxt in DEGREE_WORDS:
-                return False  # идиома или степень: «не могу», «не очень», «не сильная»
+                return False  # идиома или степень: «не могу», «не очень»
             return True
         if len(before) - i > 3:
             break
-    # Отрицание после триггера: «одышки нет», «температуры и кашля нет».
-    # «нет» засчитывается только если стоит сразу за триггером или за другим
-    # симптомом («нет» после союза — это отрицание следующего симптома).
+    # «нет» после триггера засчитывается только сразу за ним или за другим
+    # симптомом; после союза это отрицание следующего симптома.
     for j, token in enumerate(after[:4]):
         if token == "нет":
             prev = after[j - 1] if j > 0 else None
@@ -274,7 +259,7 @@ def _is_negated(before: list[str], after: list[str]) -> bool:
 
 def _temporality_for_occurrence(tokens: list[_Token], trigger_start_token: int) -> str:
     """Временность по ближайшему маркеру в окне ±8 токенов вокруг вхождения."""
-    best: tuple[int, int, str] | None = None  # (расстояние, приоритет, значение)
+    best: tuple[int, int, str] | None = None
     for idx, token in enumerate(tokens):
         if abs(idx - trigger_start_token) > 8:
             continue
@@ -366,7 +351,6 @@ def _extract_duration_from_text(text: str) -> Optional[int]:
     return None
 
 
-# Маркеры скорости начала болезни (только в предложениях с контекстом болезни).
 SUDDEN_ONSET_MARKERS = [
     "внезапно", "внезапным", "внезапное", "в один момент", "резко",
     "за несколько часов", "за пару часов", "в течение нескольких часов",
@@ -432,7 +416,7 @@ def _extract_age(text: str) -> Optional[int]:
     match = re.search(r"\bвозраст\b[^0-9]{0,5}(\d+)\b", text)
     if match:
         return int(match.group(1))
-    # «мне N» без единицы — только вне температурных контекстов.
+    # Без единицы («мне N») — только вне температурных контекстов.
     if "температур" not in text and "градус" not in text:
         match = re.search(r"\bмне\s+(\d+)\b", text)
         if match and 0 < int(match.group(1)) <= 120:
@@ -503,7 +487,7 @@ def _extract_fever_duration(sentences: list[str], normalized: str) -> Optional[i
                 if not _clause_has_explicit_other(clause):
                     temp_duration = duration if temp_duration is None else max(temp_duration, duration)
             elif not has_symptom:
-                # «Она держится уже четвёртый день» — длительность без симптома.
+                # Длительность без симптома: «она держится четвёртый день».
                 if not _clause_has_explicit_other(clause):
                     standalone_duration = (
                         duration if standalone_duration is None else max(standalone_duration, duration)
@@ -519,8 +503,8 @@ def _temperature_high(
     clause_tokens: list[str], trigger_start: int, trigger_end: int, settings: Settings
 ) -> bool:
     """Высокая ли температура в этой клаузе (число у «градус»/«температур» или слово «высокая»)."""
-    # Числовое значение: ближайший к триггеру числовой токен, соседний
-    # с «градус*» или с корнем «температур»/«жар». Возраст («мне 38 лет») не подходит.
+    # Ближайший числовой токен, соседний с «градус*»/«температур»/«жар»;
+    # возраст («мне 38 лет») не подходит.
     best_value: float | None = None
     best_distance: int | None = None
     for idx, token in enumerate(clause_tokens):
@@ -560,9 +544,6 @@ def _find_all_occurrences(sentence: str, trigger: str) -> list[int]:
     return positions
 
 
-# --- Основной парсер -----------------------------------------------------
-
-
 class NLPParser:
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or get_settings()
@@ -572,7 +553,6 @@ class NLPParser:
         sentences = _split_sentences(normalized)
 
         occurrences: dict[str, list[DetectedSymptom]] = {}
-        # Вхождения температуры с флагом «высокая» (в порядке текста).
         temp_occurrences: list[tuple[DetectedSymptom, bool]] = []
 
         for sentence in sentences:
@@ -634,7 +614,6 @@ class NLPParser:
                     neighbours = [t.text for t in clause_tokens[max(0, pos - 1): pos + 2]]
                     if not any(n.startswith("градус") for n in neighbours):
                         continue
-                    # Позиция токена в предложении для субъекта и временности.
                     global_start = sentence.find(clause)
                     trigger_start_token = sum(1 for t in tokens if t.start < global_start + token.start)
                     symptom = DetectedSymptom(
@@ -655,7 +634,6 @@ class NLPParser:
                     temp_occurrences.append((symptom, high))
                     break
 
-        # Неоднозначное дыхание: специальные формулировки.
         requires_clarification = False
         clarification_question: Optional[str] = None
         if any(amb in normalized for amb in BREATHING_AMBIGUOUS):
@@ -686,8 +664,8 @@ class NLPParser:
             requires_clarification = True
             clarification_question = CLARIFICATION_BREATHING
 
-        # Агрегация: текущий present пользователя побеждает; противоречие
-        # current present/absent у одного субъекта -> unknown.
+        # Текущий present пользователя побеждает; противоречие present/absent
+        # у одного субъекта -> unknown.
         detected: list[DetectedSymptom] = []
         danger_candidates: list[str] = []
         for concept, occs in occurrences.items():
@@ -739,7 +717,7 @@ class NLPParser:
             danger_candidates.append("prolonged_high_temperature")
 
         if self.settings.nlp_mode == "transformer":
-            self._try_transformer_classification(normalized, detected)  # no-op без модели
+            self._try_transformer_classification(normalized, detected)
 
         age_years, pregnancy, chronic_conditions, immunocompromised = _extract_risk_factors(sentences)
         return NLPAnalysis(

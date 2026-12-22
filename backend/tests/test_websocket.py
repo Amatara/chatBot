@@ -112,7 +112,7 @@ def test_uncertain_without_question_gets_fallback_question_batch(make_client):
     fake = UncertainOpenLLMService()
     client = make_client(fake)
     with client.websocket_connect("/ws/chat/fallback-q-1") as ws:
-        ws.receive_json()  # приветствие
+        ws.receive_json()
         _send(ws, "Привет")
         events = _collect(ws, "assistant_message")
         reply = events[-1]["reply"]
@@ -128,7 +128,7 @@ def test_uncertain_reply_unambiguously_recommends_in_person_visit(make_client):
     # рекомендация очного приёма должна добавляться детерминированно.
     client = make_client(UncertainOpenLLMService())
     with client.websocket_connect("/ws/chat/uncertain-in-person-1") as ws:
-        ws.receive_json()  # приветствие
+        ws.receive_json()
         _send(ws, "Мне нехорошо")
         events = _collect(ws, "assistant_message")
         final = events[-1]
@@ -155,7 +155,7 @@ class BatchQuestionsLLMService(FakeLLMService):
 def test_llm_question_batch_rendered_numbered(make_client):
     client = make_client(BatchQuestionsLLMService())
     with client.websocket_connect("/ws/chat/batch-q-1") as ws:
-        ws.receive_json()  # приветствие
+        ws.receive_json()
         _send(ws, "Мне нехорошо")
         events = _collect(ws, "assistant_message", max_events=60)
         reply = events[-1]["reply"]
@@ -169,7 +169,7 @@ def test_empty_stream_falls_back_to_non_streaming(make_client):
     fake = EmptyStreamLLMService()
     client = make_client(fake)
     with client.websocket_connect("/ws/chat/empty-stream-1") as ws:
-        ws.receive_json()  # приветствие
+        ws.receive_json()
         _send(ws, "У меня температура, озноб, кашель, болит голова и ломит мышцы")
         events = _collect(ws, "assistant_message")
         final = events[-1]
@@ -182,7 +182,7 @@ def test_broken_stream_json_falls_back_to_non_streaming(make_client):
     fake = BrokenStreamLLMService()
     client = make_client(fake)
     with client.websocket_connect("/ws/chat/stream-fallback-1") as ws:
-        ws.receive_json()  # приветствие
+        ws.receive_json()
         _send(ws, "У меня температура, озноб, кашель, болит голова и ломит мышцы")
         events = _collect(ws, "assistant_message")
         final = events[-1]
@@ -196,7 +196,7 @@ def test_flu_like_calls_llm(make_client):
     fake = FakeLLMService()
     client = make_client(fake)
     with client.websocket_connect("/ws/chat/flu-1") as ws:
-        ws.receive_json()  # приветствие
+        ws.receive_json()
         _send(ws, "У меня температура, озноб, кашель, болит голова и ломит мышцы")
         events = _collect(ws, "assistant_message")
         final = events[-1]
@@ -277,7 +277,7 @@ def test_danger_appears_later(make_client):
         _send(ws, "Кстати, мне стало тяжело дышать")
         events = _collect(ws, "safety_alert")
         assert events[-1]["danger_type"] == "shortness_of_breath"
-        assert fake.calls == calls_before  # LLM не вызван повторно
+        assert fake.calls == calls_before
 
 
 def test_negated_breathing_no_false_positive(make_client):
@@ -361,7 +361,7 @@ def test_duplicate_message_id_not_reprocessed(make_client):
         _send(ws, "У меня температура и кашель", message_id)
         _collect(ws, "assistant_message")
         calls_after_first = fake.calls
-        _send(ws, "У меня температура и кашель", message_id)  # дубль
+        _send(ws, "У меня температура и кашель", message_id)
         # Второй ответ не должен прийти: проверяем, что LLM не вызван повторно,
         # отправив новое сообщение и получив его ответ.
         _send(ws, "У меня температура и кашель", uuid.uuid4().hex)
@@ -411,7 +411,7 @@ def test_resync_restores_emergency_alert_after_reconnect(make_client):
     fake = FakeLLMService()
     client = make_client(fake)
     with client.websocket_connect("/ws/chat/resync-emerg-1") as ws:
-        ws.receive_json()  # приветствие
+        ws.receive_json()
         _send(ws, "Мне тяжело дышать")
         _collect(ws, "safety_alert")
         assert fake.calls == 0
@@ -431,8 +431,8 @@ def test_overlong_dangerous_message_still_alerts(make_client):
     fake = FakeLLMService()
     client = make_client(fake)  # max_message_length по умолчанию 2000
     with client.websocket_connect("/ws/chat/overlong-1") as ws:
-        ws.receive_json()  # приветствие
-        text = "задыхаюсь " * 300  # заметно длиннее лимита
+        ws.receive_json()
+        text = "задыхаюсь " * 300
         assert len(text) > 2000
         _send(ws, text)
         events = _collect(ws, "safety_alert")

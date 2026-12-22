@@ -19,9 +19,6 @@ def _by_concept(analysis, concept):
     return None
 
 
-# --- Отрицание: интенсификаторы и союзы --------------------------------
-
-
 def test_intensifier_negation_does_not_cancel_danger():
     for text in ("У меня одышка не сильная", "не очень тяжело дышать", "Одышка не очень сильная"):
         analysis = _parser().parse(text)
@@ -38,9 +35,6 @@ def test_negation_belongs_to_following_symptom():
     analysis = _parser().parse("У меня нет кашля и одышка")
     assert _by_concept(analysis, "cough").status == "absent"
     assert _by_concept(analysis, "shortness_of_breath").status == "present"
-
-
-# --- Временность ---------------------------------------------------------
 
 
 def test_past_tense_verb_and_marker_after_trigger():
@@ -61,9 +55,6 @@ def test_hypothetical_may_be():
     assert "shortness_of_breath" not in analysis.danger_candidates
 
 
-# --- Субъект --------------------------------------------------------------
-
-
 def test_subject_nearest_marker_wins():
     analysis = _parser().parse("У меня кашель, а у мужа температура")
     assert _by_concept(analysis, "cough").subject == "user"
@@ -72,9 +63,6 @@ def test_subject_nearest_marker_wins():
     analysis = _parser().parse("У мужа одышка, а у меня кашель")
     assert _by_concept(analysis, "shortness_of_breath").subject == "other"
     assert _by_concept(analysis, "cough").subject == "user"
-
-
-# --- Лихорадка -------------------------------------------------------------
 
 
 def test_bare_numeric_temperature_detected():
@@ -105,8 +93,7 @@ def test_other_person_prolonged_fever_is_not_user_danger():
     manager.record_analysis(session, analysis)
     assert analysis.fever_is_high is False
     assert not checker.check(analysis, session).danger_detected
-    # Последующее упоминание температуры пользователя не должно догонять
-    # длительность лихорадки мужа.
+    # Последующее упоминание температуры пользователя не должно наследовать длительность лихорадки мужа.
     second = parser.parse("У меня температура 38,5")
     manager.record_analysis(session, second)
     assert not checker.check(second, session).danger_detected
@@ -143,9 +130,6 @@ def test_current_normal_reading_overrides_earlier_high():
     assert "prolonged_high_temperature" not in analysis.danger_candidates
 
 
-# --- LLM recommendation -----------------------------------------------------
-
-
 def test_urgent_recommendation_survives_in_reply():
     analysis = LLMAnalysis(
         classification="not_flu_like",
@@ -155,9 +139,6 @@ def test_urgent_recommendation_survives_in_reply():
     reply = build_assistant_reply(analysis)
     assert "неотложной медицинской помощи" in reply
     assert reply.index("неотложной") < reply.index("явного сходства")
-
-
-# --- Конфигурация -----------------------------------------------------------
 
 
 def test_ollama_without_key_does_not_fall_back_to_mock():
@@ -171,7 +152,6 @@ def test_openai_without_key_falls_back_to_mock():
     assert settings.effective_llm_provider == "mock"
 
 
-# --- LM Studio -------------------------------------------------------------
 from app.services.llm_service import LLMService
 
 
@@ -209,10 +189,8 @@ def test_openai_payload_keeps_response_format_and_max_tokens():
 
 
 def test_lmstudio_payload_uses_high_reasoning_by_default():
-    # У meta/muse-glimmer-1.5 разрешены только low..xhigh (по умолчанию xhigh),
-    # "none" сервер игнорирует. С включённым prefill (thinking отключён)
-    # effort не влияет на генерацию, но значение поднято до "high" —
-    # оно вступит в силу, если prefill отключить.
+    # Модель принимает только low..xhigh («none» игнорируется); при включённом
+    # prefill effort не влияет, но вступит в силу, если prefill отключить.
     settings = Settings(llm_provider="lmstudio", llm_model="meta/muse-glimmer-1.5")
     payload = LLMService(settings)._payload([{"role": "user", "content": "привет"}], stream=True)
     assert payload["reasoning_effort"] == "high"

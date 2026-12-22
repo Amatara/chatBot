@@ -84,9 +84,7 @@ def _known_topics_from_session(session: SessionState) -> set[str]:
     if session.onset_speed is not None:
         topics.add("onset_speed")
     if session.symptom_duration_days_max is not None:
-        # Пользователь уже назвал, когда заболел («с неделю назад»):
-        # тема темпорального начала закрыта, вопрос о внезапности
-        # не переспрашиваем.
+        # «Когда заболел» уже известно — тема начала закрыта.
         topics.add("onset_speed")
     if (
         session.age_years is not None
@@ -108,7 +106,7 @@ async def _handle_user_message(
     import time
 
     if ConversationManager.is_duplicate(session, message_id):
-        return  # повторная доставка при переподключении — не обрабатываем повторно
+        return  # дубль при переподключении
     ConversationManager.mark_processed(session, message_id)
 
     nlp_parser: NLPParser = websocket.app.state.nlp_parser
@@ -116,9 +114,7 @@ async def _handle_user_message(
     extractor: SymptomExtractor = websocket.app.state.symptom_extractor
     settings = websocket.app.state.settings
 
-    # Проверка опасных признаков — ПЕРВЫМ ДЕЙСТВИЕМ после NLP, до rate-limit
-    # и ограничения длины: опасное сообщение не должно теряться из-за флуда
-    # или слишком длинного текста.
+    # Danger Checker — первым, до rate-limit и лимита длины: опасное сообщение не должно теряться.
     analysis = nlp_parser.parse(text)
     ConversationManager.record_analysis(session, analysis)
     extracted = extractor.extract(analysis)
@@ -140,7 +136,7 @@ async def _handle_user_message(
         )
         return
 
-    # Экстренный режим: обычные сообщения не вызывают LLM и не сбрасывают состояние.
+    # Экстренный режим: без LLM и без сброса состояния.
     if session.emergency_mode:
         await _send(
             websocket,
@@ -172,7 +168,6 @@ async def _handle_user_message(
         )
         return
 
-    # Опасности нет — обращаемся к основной LLM.
     analyzer = SymptomAnalyzer(websocket.app.state.llm_service)
     try:
         if settings.llm_streaming:
@@ -183,17 +178,15 @@ async def _handle_user_message(
                     raise LLMUnavailableError("LLM не вернула валидный ответ.")
                 llm_analysis = analyzer.last_analysis
             except LLMResponseError as exc:
-                # Стрим завершился, но JSON не распарсился (локальная модель
-                # без response_format может вернуть лишнее) — один повтор
-                # не-стриминговым запросом вместо технического ответа.
+                # Стрим завершился, но JSON не распарсился — один повтор не-стриминговым запросом.
+                # Локальная модель без response_format может вернуть лишнее.
                 logger.warning("Streaming LLM response invalid (%s); retrying non-streaming.", exc)
                 llm_analysis = await analyzer.analyze(session, text, extracted)
         else:
             llm_analysis = await analyzer.analyze(session, text, extracted)
     except (LLMUnavailableError, LLMResponseError) as exc:
-        # Валидный JSON от LLM не получен (в streaming-режиме дельты уже
-        # ушли клиенту) — отвечаем безопасным техническим сообщением,
-        # а не ошибкой после частичного вывода.
+        # JSON от LLM не получен (в streaming дельты уже ушли клиенту) —
+        # безопасное техническое сообщение вместо ошибки после частичного вывода.
         logger.warning("LLM analysis failed: %s", exc)
         ConversationManager.add_message(session, "assistant", LLM_UNAVAILABLE_REPLY, message_id=message_id)
         await _send(
@@ -212,13 +205,10 @@ async def _handle_user_message(
         await _send(websocket, ErrorEvent(message_id=message_id))
         return
 
-    # Валидный анализ от LLM получен (в т.ч. после streaming-retry) —
-    # считаем ходом LLM ровно один раз. Недостижимо при clarification,
-    # недоступности LLM и rate-limit: там выше уже return.
+    # Ход LLM считаем ровно один раз (clarification / недоступность выше уже return).
     session.llm_turn_count += 1
 
-    # Детерминированная защита от переспроса: вопросы по уже накопленным
-    # признакам и уже заданным темам не отдаём пользователю.
+    # Детерминированно отсекаем переспросы по накопленным признакам и заданным темам.
     assistant_history = [item.content for item in session.history if item.role == "assistant"]
     filtered_questions = filter_asked_questions(
         llm_analysis.next_questions,
@@ -230,10 +220,8 @@ async def _handle_user_message(
     if filtered_questions != llm_analysis.next_questions:
         llm_analysis = llm_analysis.model_copy(update={"next_questions": filtered_questions})
 
-    # Backstop против зацикливания: после трёх ходов LLM uncertain не
-    # продлеваем очередным опросом. Проверяем ДО fallback, иначе на
-    # третьем ходе fallback сначала добавит вопросы, а backstop их
-    # выкинет — результат тот же, но fallback на нём мёртв.
+    # Backstop: после трёх ходов LLM uncertain опрос не продлеваем.
+    # До fallback: иначе fallback добавит вопросы, а backstop их выкинет.
     if session.llm_turn_count >= 3 and llm_analysis.classification == "uncertain":
         llm_analysis = llm_analysis.model_copy(
             update={"conversation_finished": True, "next_questions": []}
@@ -243,10 +231,8 @@ async def _handle_user_message(
         and not llm_analysis.next_questions
         and not llm_analysis.conversation_finished
     ):
-        # Модель вернула «недостаточно данных» без уточняющих вопросов —
-        # задаём пакет неопрошенных ключевых пунктов детерминированно,
-        # иначе диалог буксует в uncertain без прогресса. Если все пункты
-        # опрошены — завершаем с текущей оценкой.
+        # «Недостаточно данных» без вопросов — пакет неопрошенных пунктов,
+        # иначе диалог буксует в uncertain; если все опрошены — завершаем.
         questions = fallback_questions(
             session.accumulated_symptoms,
             assistant_history,
@@ -258,8 +244,7 @@ async def _handle_user_message(
         else:
             llm_analysis = llm_analysis.model_copy(update={"conversation_finished": True})
 
-    # Запоминаем темы фактически отправляемых вопросов (после всех
-    # детерминистических мутаций), чтобы не задавать их повторно.
+    # Запоминаем темы отправляемых вопросов (после всех мутаций) — не переспрашивать.
     if not llm_analysis.conversation_finished:
         for question in llm_analysis.next_questions:
             session.asked_question_topics.update(topics_for_question(question))
@@ -315,10 +300,8 @@ async def chat_websocket(websocket: WebSocket, session_id: str) -> None:
                 await _send(websocket, AssistantMessage(message_id=None, reply=GREETING))
                 continue
             if event_type == "resync":
-                # Восстановление после перезагрузки/переподключения: сессия
-                # сохраняется на backend, а клиент — пустой. Присылаем
-                # приветствие только для пустой сессии, а в экстренном
-                # режиме повторно блокируем ввод предупреждением.
+                # Resync: сессия на backend, клиент пустой — приветствие только для пустой сессии,
+                # в экстренном режиме повторно блокируем ввод предупреждением.
                 if session.emergency_mode:
                     await _send(
                         websocket,

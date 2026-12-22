@@ -10,17 +10,14 @@ from app.services.response_generator import (
 )
 
 
-# --- Системный промпт: клинические факты и правила диалога ------------------
-
-
 def test_prompt_has_flu_knowledge_base():
     lowered = SYSTEM_PROMPT.lower()
-    assert "38,0" in SYSTEM_PROMPT  # порог лихорадки
+    assert "38,0" in SYSTEM_PROMPT
     assert "37,6" in SYSTEM_PROMPT and "субфебрилитет" in lowered
-    assert "1–4 дня" in SYSTEM_PROMPT  # инкубационный период
-    assert "5–7 дней" in SYSTEM_PROMPT  # заразность
+    assert "1–4 дня" in SYSTEM_PROMPT
+    assert "5–7 дней" in SYSTEM_PROMPT
     assert "внезапное начало" in lowered
-    assert "одышка" in lowered  # красные флаги
+    assert "одышка" in lowered
     assert "более 3 дней" in SYSTEM_PROMPT
 
 
@@ -77,11 +74,8 @@ def test_prompt_forbids_drugs_and_dosages():
     lowered = SYSTEM_PROMPT.lower()
     for drug in ("оселтамивир", "занамивир", "тамифлю", "реленза", "кагоцел", "арбидол"):
         assert drug not in lowered
-    assert "ставить диагноз" in lowered  # запрет в списке «Запрещено»
+    assert "ставить диагноз" in lowered
     assert "назначать лекарства" in lowered
-
-
-# --- Генератор: explanation и самопомощь -------------------------------------
 
 
 def test_explanation_used_instead_of_static_template():
@@ -95,7 +89,6 @@ def test_explanation_used_instead_of_static_template():
     assert "Пока известно" in reply
     assert "Недостаточно данных" not in reply
     assert "Есть ли ломота в мышцах?" in reply
-    # Пока задаём уточняющий вопрос — блок самопомощи не добавляем.
     assert SELF_CARE_BLOCK not in reply
 
 

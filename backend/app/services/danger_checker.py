@@ -41,7 +41,6 @@ class DangerChecker:
         self.settings = settings or get_settings()
 
     def check(self, analysis: NLPAnalysis, session: SessionState) -> DangerResult:
-        # --- 1. Одышка / затруднение дыхания ---
         breath = self._effective(analysis, session, "shortness_of_breath")
         if breath and breath.status == "present" and breath.temporality == "current":
             return DangerResult(
@@ -52,7 +51,6 @@ class DangerChecker:
                 reason="Обнаружено затруднение дыхания (одышка) в текущем сообщении или истории.",
             )
 
-        # --- 2. Спутанность сознания ---
         confusion = self._effective(analysis, session, "confusion")
         if confusion and confusion.status == "present" and confusion.temporality == "current":
             return DangerResult(
@@ -63,17 +61,14 @@ class DangerChecker:
                 reason="Обнаружена спутанность сознания.",
             )
 
-        # --- 3. Высокая температура дольше порогового числа дней ---
-        # fever_is_high уже отфильтрован по субъекту/временности/отрицанию
-        # в парсере; длительность берётся из клауз температуры (см. NLPParser).
+        # fever_is_high уже отфильтрован по субъекту/временности/отрицанию в парсере.
         duration = session.fever_duration_days_max
         if analysis.fever_duration_days is not None:
             duration = analysis.fever_duration_days if duration is None else max(duration, analysis.fever_duration_days)
         if duration is not None and duration > self.settings.fever_duration_danger_days:
             high = session.fever_high_seen or analysis.fever_is_high
             temp_symptom = self._effective(analysis, session, "temperature")
-            # Текущее сообщение отрицает/прошедшее упоминает температуру —
-            # накопленная высокая температура больше не актуальна.
+            # Отрицание/прошедшее упоминание в текущем сообщении делает накопленную высокую температуру неактуальной.
             if analysis.fever_is_high or (high and _is_present_current_user(temp_symptom)):
                 return DangerResult(
                     danger_detected=True,
@@ -83,7 +78,6 @@ class DangerChecker:
                     reason=f"Высокая температура более {self.settings.fever_duration_danger_days} дней (указано: {duration} дн.).",
                 )
 
-        # --- Неоднозначность ---
         if analysis.requires_clarification and analysis.clarification_question:
             return DangerResult(
                 danger_detected=False,
