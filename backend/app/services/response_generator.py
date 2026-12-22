@@ -256,7 +256,10 @@ _FALLBACK_CHECKLIST: tuple[tuple[Optional[str], str, str], ...] = (
     ("headache", "headache", "Болит ли у вас голова?"),
     (None, "onset_speed", "Как началась болезнь — внезапно, в течение нескольких часов, или постепенно в течение 1–2 дней?"),
     ("nasal_congestion", "nasal_congestion", "Есть ли насморк или заложенность носа?"),
-    (None, "risk_factors", "Сколько вам лет, и есть ли хронические заболевания, беременность или ослабленный иммунитет?"),
+    (None, "age", "Сколько вам лет?"),
+    (None, "pregnancy", "Вы беременны?"),
+    (None, "chronic_conditions", "Есть ли у вас хронические заболевания?"),
+    (None, "immunocompromised", "Есть ли у вас ослабленный иммунитет?"),
 )
 
 
@@ -272,7 +275,10 @@ _QUESTION_TOPICS: tuple[tuple[str, Optional[str], tuple[str, ...]], ...] = (
     ("fatigue", "fatigue", ("усталост", "слабост")),
     ("nasal_congestion", "nasal_congestion", ("насморк", "заложен")),
     ("onset_speed", None, ("внезап", "постепенн", "началась болезнь", "начало болезни")),
-    ("risk_factors", None, ("хронич", "беременн", "иммунитет", "лет", "возраст")),
+    ("age", None, ("лет", "возраст")),
+    ("pregnancy", None, ("беременн",)),
+    ("chronic_conditions", None, ("хронич",)),
+    ("immunocompromised", None, ("иммунитет",)),
 )
 
 

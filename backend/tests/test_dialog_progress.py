@@ -174,14 +174,27 @@ def test_filter_asked_questions_drops_answered_and_asked():
     assert filtered == ["Какая у вас температура?"]
 
 
-def test_filter_asked_questions_drops_risk_when_known():
-    filtered = filter_asked_questions(
-        ["Сколько вам лет, и есть ли хронические заболевания?"],
-        {},
-        [],
-        known_topics={"risk_factors"},
-    )
-    assert filtered == []
+def test_filter_asked_questions_drops_only_known_risk_topic():
+    # Возраст закрывает только вопрос о возрасте, а не беременность
+    # и хронические болезни — это отдельные темы.
+    assert filter_asked_questions(
+        ["Сколько вам лет?"], {}, [], known_topics={"age"}
+    ) == []
+    assert filter_asked_questions(
+        ["Вы беременны?"], {}, [], known_topics={"age"}
+    ) == ["Вы беременны?"]
+    assert filter_asked_questions(
+        ["Есть ли у вас хронические заболевания?"], {}, [], known_topics={"age"}
+    ) == ["Есть ли у вас хронические заболевания?"]
+
+
+def test_known_topics_split_risk_factors():
+    session = SessionState(session_id="risk-split-1", age_years=27)
+    topics = _known_topics_from_session(session)
+    assert "age" in topics
+    assert "pregnancy" not in topics
+    assert "chronic_conditions" not in topics
+    assert "immunocompromised" not in topics
 
 
 def test_filter_keeps_compound_question_when_only_one_topic_closed():
@@ -222,7 +235,7 @@ def test_topics_for_question_maps_stems_to_topics():
 
 
 def test_fallback_includes_new_topics_when_unknown():
-    questions = fallback_questions({}, [], limit=10)
+    questions = fallback_questions({}, [], limit=20)
     lowered = [q.lower() for q in questions]
     assert any("насморк" in q for q in lowered)
     assert any("внезап" in q for q in lowered)
@@ -230,10 +243,17 @@ def test_fallback_includes_new_topics_when_unknown():
 
 
 def test_fallback_skips_onset_and_risk_when_known_topics():
-    questions = fallback_questions({}, [], limit=10, known_topics={"onset_speed", "risk_factors"})
+    questions = fallback_questions(
+        {},
+        [],
+        limit=10,
+        known_topics={"onset_speed", "age", "pregnancy", "chronic_conditions", "immunocompromised"},
+    )
     lowered = [q.lower() for q in questions]
     assert not any("внезап" in q for q in lowered)
     assert not any("хронич" in q for q in lowered)
+    assert not any("беремен" in q for q in lowered)
+    assert not any("сколько вам лет" in q for q in lowered)
 
 
 class FakeLLMService:
@@ -351,16 +371,74 @@ class CyclingQuestionsLLMService(FakeLLMService):
             yield text[i:i + 12]
 
 
-def test_websocket_forces_finish_after_three_user_messages(make_client):
+def test_websocket_does_not_finish_on_third_turn_while_key_topics_remain(make_client):
     client = make_client(CyclingQuestionsLLMService())
-    with client.websocket_connect("/ws/chat/backstop-1") as ws:
+    with client.websocket_connect("/ws/chat/backstop-remaining-1") as ws:
         ws.receive_json()
         for text in ("Привет", "Мне нехорошо", "Температура 37.6"):
             _send(ws, text)
             events = _collect(ws, "assistant_message", max_events=200)
         final = events[-1]
-        assert final["conversation_finished"] is True
-        assert "озноб" not in final["reply"].lower()
+        # Третий ход не должен обрывать опрос: горло, озноб и утомляемость
+        # ещё не спрошены, поэтому backstop подставляет fallback-вопросы.
+        assert final["conversation_finished"] is False
+        assert "Болит ли горло?" in final["reply"]
+        assert "Есть ли у вас озноб" in final["reply"]
+        assert "Есть ли сильная усталость" in final["reply"]
+
+
+class AllTopicsLLMService(FakeLLMService):
+    """Три хода покрывают все ключевые темы; четвёртый повторяет последние."""
+
+    def __init__(self):
+        self.batches = [
+            [
+                "Какая у вас температура?",
+                "Есть ли у вас кашель?",
+                "Болит ли горло?",
+                "Болит ли у вас голова?",
+            ],
+            [
+                "Есть ли ломота в мышцах?",
+                "Есть ли у вас озноб?",
+                "Есть ли сильная усталость или слабость?",
+                "Есть ли насморк или заложенность носа?",
+            ],
+            [
+                "Как началась болезнь — внезапно или постепенно?",
+                "Сколько вам лет, и есть ли хронические заболевания, беременность или ослабленный иммунитет?",
+            ],
+        ]
+        self.calls = 0
+
+    async def chat(self, messages):
+        self.calls += 1
+        return _uncertain_payload(self.batches[min(self.calls - 1, len(self.batches) - 1)])
+
+    async def chat_stream(self, messages):
+        self.calls += 1
+        text = json.dumps(
+            _uncertain_payload(self.batches[min(self.calls - 1, len(self.batches) - 1)]),
+            ensure_ascii=False,
+        )
+        for i in range(0, len(text), 12):
+            yield text[i:i + 12]
+
+
+def test_websocket_finishes_when_all_key_topics_asked(make_client):
+    client = make_client(AllTopicsLLMService())
+    with client.websocket_connect("/ws/chat/backstop-exhausted-1") as ws:
+        ws.receive_json()
+        for _turn in range(6):
+            _send(ws, "Мне нехорошо" if _turn else "Привет")
+            events = _collect(ws, "assistant_message", max_events=200)
+            if events[-1]["conversation_finished"]:
+                break
+        else:
+            pytest.fail("Диалог не завершился после исчерпания ключевых тем")
+        # Все ключевые темы заданы — опрос завершён, а не зациклен.
+        assert events[-1]["conversation_finished"] is True
+
 
 
 def test_session_state_defaults_for_asked_topics_and_llm_turns():
@@ -369,12 +447,12 @@ def test_session_state_defaults_for_asked_topics_and_llm_turns():
     assert session.llm_turn_count == 0
 
 
-def test_backstop_counts_only_llm_turns_not_clarification(make_client):
+def test_clarification_does_not_advance_llm_turns(make_client):
     fake = FakeLLMService(_uncertain_payload(["Есть ли у вас кашель?"]))
     client = make_client(fake)
     with client.websocket_connect("/ws/chat/backstop-llm-turns") as ws:
         ws.receive_json()
-        # Уточнение без вызова LLM не должно приближать backstop.
+        # Уточнение без вызова LLM не должно считаться ходом LLM.
         _send(ws, "С дыханием что-то странное")
         _collect(ws, "clarification_required", max_events=200)
         assert fake.calls == 0
@@ -386,7 +464,9 @@ def test_backstop_counts_only_llm_turns_not_clarification(make_client):
         assert events[-1]["conversation_finished"] is False
         _send(ws, "Ломоты нет")
         events = _collect(ws, "assistant_message", max_events=200)
-        assert events[-1]["conversation_finished"] is True
+        # Три хода LLM — но ключевые темы (горло, озноб, …) ещё не заданы,
+        # поэтому диалог не завершается по счёту ходов.
+        assert events[-1]["conversation_finished"] is False
         assert fake.calls == 3
 
 

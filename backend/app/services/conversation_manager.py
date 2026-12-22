@@ -115,13 +115,21 @@ class ConversationManager:
         session.updated_at = time.time()
 
     @staticmethod
-    def merge_llm_facts(session: SessionState, analysis: LLMAnalysis) -> None:
-        """Дополняет состояние тем, что NLP не распознал, но LLM извлёк.
+    def merge_llm_facts(
+        session: SessionState,
+        analysis: LLMAnalysis,
+        nlp_analysis: Optional[NLPAnalysis] = None,
+    ) -> None:
+        """Дополняет и проверяет состояние тем, что извлёк LLM.
 
-        Только аддитивно: существующие записи NLP не затираются, длительность
-        берётся максимумом, темп начала — первый распознанный. Длительность
-        лихорадки и опасные концепты не обогащаются: длительность болезни
-        ≠ длительность лихорадки, а 112/103 — только детерминированный путь.
+        Дополнение аддитивное: длительность берётся максимумом, темп начала —
+        первый распознанный, факторы риска заполняются только недостающие.
+        Проверка (`nlp_corrections`) — единственное исключение: статус
+        неопасного концепта из текущего сообщения NLP исправляется, если
+        LLM явно указал противоречие; концепты прошлых ходов и свободный
+        список `symptoms` (только present) не переписываются. Длительность
+        лихорадки и опасные концепты не трогаем: 112/103 — только
+        детерминированный путь Danger Checker до LLM.
         """
         if analysis.duration_days is not None:
             session.symptom_duration_days_max = ConversationManager._bump_max(
@@ -129,6 +137,37 @@ class ConversationManager:
             )
         if session.onset_speed is None and analysis.onset_speed is not None:
             session.onset_speed = analysis.onset_speed
+        if session.age_years is None and analysis.age_years is not None:
+            session.age_years = analysis.age_years
+        if session.pregnancy is None and analysis.pregnancy is not None:
+            session.pregnancy = analysis.pregnancy
+        for condition in analysis.chronic_conditions:
+            if condition not in session.chronic_conditions:
+                session.chronic_conditions.append(condition)
+        if analysis.immunocompromised:
+            session.immunocompromised = True
+        if nlp_analysis is None:
+            current_concepts: Optional[set[str]] = None
+        else:
+            current_concepts = {
+                symptom.concept
+                for symptom in nlp_analysis.detected_symptoms
+                if symptom.subject == "user"
+                and symptom.temporality == "current"
+                and symptom.status in {"present", "absent"}
+            }
+        for correction in analysis.nlp_corrections:
+            if correction.concept not in session.accumulated_symptoms:
+                continue
+            if current_concepts is not None and correction.concept not in current_concepts:
+                continue
+            session.accumulated_symptoms[correction.concept] = DetectedSymptom(
+                concept=correction.concept,
+                status=correction.status,
+                subject="user",
+                temporality="current",
+                evidence="llm_correction",
+            )
         for entry in analysis.symptoms:
             concept = ConversationManager._llm_symptom_concept(entry)
             if concept is None or concept in session.accumulated_symptoms:

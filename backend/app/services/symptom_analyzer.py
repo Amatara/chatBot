@@ -49,7 +49,10 @@ _TOPIC_LABELS: tuple[tuple[str, str], ...] = (
     ("fatigue", "усталость / слабость"),
     ("nasal_congestion", "насморк / заложенность носа"),
     ("onset_speed", "внезапность начала болезни"),
-    ("risk_factors", "возраст, беременность, хронические болезни, иммунитет"),
+    ("age", "возраст"),
+    ("pregnancy", "беременность"),
+    ("chronic_conditions", "хронические заболевания"),
+    ("immunocompromised", "ослабленный иммунитет"),
 )
 
 _CONCEPT_LABELS: dict[str, str] = {

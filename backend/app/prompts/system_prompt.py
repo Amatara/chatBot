@@ -165,6 +165,11 @@ SYSTEM_PROMPT = """Ты — информационный ИИ-помощник �
   "temperature": "elevated" | "subfebrile" | "normal" | "unknown",
   "duration_days": 4 | null,
   "onset_speed": "sudden" | "gradual" | null,
+  "nlp_corrections": [{"concept": "cough", "status": "absent"}],
+  "age_years": 27 | null,
+  "pregnancy": false | null,
+  "chronic_conditions": [],
+  "immunocompromised": false,
   "missing_information": [],
   "next_questions": ["Вопрос пользователю", "Второй независимый вопрос"] | [],
   "recommendation": "in_person_doctor_visit" | "urgent_medical_help",
@@ -182,6 +187,18 @@ SYSTEM_PROMPT = """Ты — информационный ИИ-помощник �
 сообщён; иначе null. Не выдумывай значения, которых пользователь не называл.
 Эти поля подставляют в память беседы то, что автоматический разбор текста
 пропустил, — заполняй их всегда, когда факт есть в сообщении.
+
+Сверь блок «Структурированный контекст от NLP-модуля, JSON» с текущим
+сообщением пользователя. Если разбор явно противоречит тексту («кашля нет»
+распознано как наличие кашля), верни поправку в `nlp_corrections`:
+только неопасные концепты (temperature, cough, sore_throat, headache,
+muscle_pain, chills, fatigue, nasal_congestion) и только status
+"present"/"absent". Если противоречий нет — пустой массив. Опасные концепты
+(shortness_of_breath, confusion) и длительность лихорадки не исправляй —
+их решает программный модуль безопасности до тебя. `age_years`,
+`pregnancy`, `chronic_conditions`, `immunocompromised` заполняй только
+когда факт прямо указан в сообщении и ещё не известен по накопленному
+контексту; пол сам по себе беременность не означает.
 
 Допустимые значения classification: flu_like, not_flu_like, uncertain.
 Допустимые значения recommendation: in_person_doctor_visit, urgent_medical_help.

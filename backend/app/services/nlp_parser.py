@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 
 from ..config import Settings, get_settings
 from ..schemas.symptoms import DetectedSymptom, NLPAnalysis
@@ -421,7 +421,9 @@ def _extract_age(text: str) -> Optional[int]:
     return None
 
 
-def _extract_risk_factors(sentences: list[str]) -> tuple[Optional[int], Optional[bool], list[str], bool]:
+def _extract_risk_factors(
+    sentences: list[str],
+) -> tuple[Optional[int], Optional[bool], list[str], bool]:
     """Возраст, беременность, хронические болезни, иммунитет — только для субъекта user."""
     age: Optional[int] = None
     pregnancy: Optional[bool] = None
@@ -709,7 +711,9 @@ class NLPParser:
         ):
             danger_candidates.append("prolonged_high_temperature")
 
-        age_years, pregnancy, chronic_conditions, immunocompromised = _extract_risk_factors(sentences)
+        age_years, pregnancy, chronic_conditions, immunocompromised = _extract_risk_factors(
+            sentences
+        )
         return NLPAnalysis(
             detected_symptoms=detected,
             danger_candidates=sorted(set(danger_candidates)),

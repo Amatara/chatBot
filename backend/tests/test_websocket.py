@@ -204,21 +204,23 @@ def test_uncertain_fallback_turn_has_no_in_person_recommendation(make_client):
         assert "очного приёма" not in final["reply"]
 
 
-def test_uncertain_backstop_on_third_turn_concludes_once(make_client):
-    # Первые два хода — уточняющие (без очного приёма); на третьем backstop
-    # завершает диалог, и рекомендация очного приёма появляется ровно один раз.
+def test_uncertain_concludes_once_after_key_topics_exhausted(make_client):
+    # Ходы с уточняющими вопросами — не заключения (без очного приёма);
+    # завершение наступает только когда fallback исчерпал все ключевые темы,
+    # и рекомендация очного приёма появляется ровно один раз — в финале.
     client = make_client(UncertainAskingLLMService())
     with client.websocket_connect("/ws/chat/uncertain-backstop-1") as ws:
         ws.receive_json()
-        for turn in range(3):
+        for _turn in range(8):
             _send(ws, "У меня кашель")
             events = _collect(ws, "assistant_message")
-            if turn < 2:
-                assert events[-1]["conversation_finished"] is False
-                assert "очного приёма" not in events[-1]["reply"]
-            else:
-                assert events[-1]["conversation_finished"] is True
-                assert events[-1]["reply"].count("очного приёма") == 1
+            final = events[-1]
+            if final["conversation_finished"]:
+                assert final["reply"].count("очного приёма") == 1
+                break
+            assert "очного приёма" not in final["reply"]
+        else:
+            pytest.fail("Диалог не завершился после исчерпания ключевых тем")
 
 
 class BatchQuestionsLLMService(FakeLLMService):

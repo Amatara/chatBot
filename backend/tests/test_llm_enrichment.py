@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas.chat import SessionState
-from app.schemas.symptoms import DetectedSymptom, LLMAnalysis
+from app.schemas.symptoms import DetectedSymptom, LLMAnalysis, NLPAnalysis
 from app.services.conversation_manager import ConversationManager
 
 
@@ -108,6 +108,89 @@ def test_merge_ignores_danger_concepts_and_unknown_words():
         session, _llm(symptoms=["одышка", "спутанность сознания", "боли в животе"])
     )
     assert session.accumulated_symptoms == {}
+
+
+def test_schema_accepts_nlp_corrections_and_risk_factors():
+    analysis = _llm(
+        nlp_corrections=[{"concept": "cough", "status": "absent"}],
+        age_years=27,
+        pregnancy=False,
+        chronic_conditions=["астма"],
+        immunocompromised=True,
+    )
+    assert analysis.nlp_corrections[0].concept == "cough"
+    assert analysis.nlp_corrections[0].status == "absent"
+    assert analysis.age_years == 27
+    assert analysis.pregnancy is False
+    assert analysis.chronic_conditions == ["астма"]
+    assert analysis.immunocompromised is True
+
+
+def test_schema_defaults_corrections_and_risk_factors():
+    analysis = _llm()
+    assert analysis.nlp_corrections == []
+    assert analysis.age_years is None
+    assert analysis.pregnancy is None
+    assert analysis.chronic_conditions == []
+    assert analysis.immunocompromised is False
+
+
+def test_schema_rejects_danger_concept_correction():
+    with pytest.raises(ValidationError):
+        _llm(nlp_corrections=[{"concept": "shortness_of_breath", "status": "present"}])
+
+
+def test_merge_correction_overrides_current_nlp_entry():
+    # NLP ошибся с текущим сообщением («кашля нет» распознан как present) —
+    # структурированная поправка LLM исправляет статус.
+    session = _session(
+        accumulated_symptoms={
+            "cough": DetectedSymptom(concept="cough", status="present", evidence="кашля нет")
+        }
+    )
+    nlp = NLPAnalysis(
+        detected_symptoms=[
+            DetectedSymptom(concept="cough", status="present", subject="user",
+                            temporality="current", evidence="кашля нет")
+        ]
+    )
+    ConversationManager.merge_llm_facts(
+        session, _llm(nlp_corrections=[{"concept": "cough", "status": "absent"}]), nlp
+    )
+    assert session.accumulated_symptoms["cough"].status == "absent"
+
+
+def test_merge_correction_ignored_for_concept_not_in_current_message():
+    # Поправка по концепту, которого не было в текущем сообщении NLP,
+    # не должна переписывать накопленное состояние прошлых ходов.
+    session = _session(
+        accumulated_symptoms={
+            "cough": DetectedSymptom(concept="cough", status="present", evidence="кашель")
+        }
+    )
+    nlp = NLPAnalysis(
+        detected_symptoms=[
+            DetectedSymptom(concept="headache", status="present", subject="user",
+                            temporality="current", evidence="голова болит")
+        ]
+    )
+    ConversationManager.merge_llm_facts(
+        session, _llm(nlp_corrections=[{"concept": "cough", "status": "absent"}]), nlp
+    )
+    assert session.accumulated_symptoms["cough"].status == "present"
+
+
+def test_merge_fills_missing_risk_factors_only():
+    session = _session(age_years=27, pregnancy=True)
+    ConversationManager.merge_llm_facts(
+        session,
+        _llm(age_years=30, pregnancy=False, chronic_conditions=["астма"],
+             immunocompromised=True),
+    )
+    assert session.age_years == 27
+    assert session.pregnancy is True
+    assert session.chronic_conditions == ["астма"]
+    assert session.immunocompromised is True
 
 
 def test_merge_noop_when_fields_absent():

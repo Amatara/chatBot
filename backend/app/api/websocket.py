@@ -85,13 +85,15 @@ def _known_topics_from_session(session: SessionState) -> set[str]:
     if session.symptom_duration_days_max is not None:
         # «Когда заболел» уже известно — тема начала закрыта.
         topics.add("onset_speed")
-    if (
-        session.age_years is not None
-        or session.pregnancy is not None
-        or session.chronic_conditions
-        or session.immunocompromised
-    ):
-        topics.add("risk_factors")
+    # Каждый фактор риска — отдельная тема: знание одного не закрывает остальные.
+    if session.age_years is not None:
+        topics.add("age")
+    if session.pregnancy is not None:
+        topics.add("pregnancy")
+    if session.chronic_conditions:
+        topics.add("chronic_conditions")
+    if session.immunocompromised:
+        topics.add("immunocompromised")
     return topics
 
 
@@ -205,9 +207,10 @@ async def _handle_user_message(
     # Ход LLM считаем ровно один раз (clarification / недоступность выше уже return).
     session.llm_turn_count += 1
 
-    # LLM подставляет то, что NLP не распарсил (дня N назад и т.п.) —
-    # только аддитивно, см. ConversationManager.merge_llm_facts.
-    ConversationManager.merge_llm_facts(session, llm_analysis)
+    # LLM подставляет то, что NLP не распарсил (дня N назад и т.п.) и
+    # исправляет явные ошибки разбора текущего сообщения —
+    # см. ConversationManager.merge_llm_facts.
+    ConversationManager.merge_llm_facts(session, llm_analysis, analysis)
 
     # Детерминированно отсекаем переспросы по накопленным признакам и заданным темам.
     assistant_history = [item.content for item in session.history if item.role == "assistant"]
@@ -221,19 +224,15 @@ async def _handle_user_message(
     if filtered_questions != llm_analysis.next_questions:
         llm_analysis = llm_analysis.model_copy(update={"next_questions": filtered_questions})
 
-    # Backstop: после трёх ходов LLM uncertain опрос не продлеваем.
-    # До fallback: иначе fallback добавит вопросы, а backstop их выкинет.
-    if session.llm_turn_count >= 3 and llm_analysis.classification == "uncertain":
-        llm_analysis = llm_analysis.model_copy(
-            update={"conversation_finished": True, "next_questions": []}
-        )
-    elif (
-        llm_analysis.classification == "uncertain"
-        and not llm_analysis.next_questions
-        and not llm_analysis.conversation_finished
+    # «Недостаточно данных»: пока есть неопрошенные ключевые темы,
+    # опрос не обрываем — подставляем fallback-пакет. Завершаем только
+    # когда fallback пуст (все темы закрыты) либо после трёх ходов LLM
+    # при отсутствии неопрошенных тем. Раньше счётчик ходов >= 3 всегда
+    # обрывал диалог, даже если ключевые темы ещё не были заданы.
+    if llm_analysis.classification == "uncertain" and (
+        session.llm_turn_count >= 3
+        or (not llm_analysis.next_questions and not llm_analysis.conversation_finished)
     ):
-        # «Недостаточно данных» без вопросов — пакет неопрошенных пунктов,
-        # иначе диалог буксует в uncertain; если все опрошены — завершаем.
         questions = fallback_questions(
             session.accumulated_symptoms,
             assistant_history,
@@ -241,9 +240,13 @@ async def _handle_user_message(
             asked_topics=session.asked_question_topics,
         )
         if questions:
-            llm_analysis = llm_analysis.model_copy(update={"next_questions": questions})
+            llm_analysis = llm_analysis.model_copy(
+                update={"conversation_finished": False, "next_questions": questions}
+            )
         else:
-            llm_analysis = llm_analysis.model_copy(update={"conversation_finished": True})
+            llm_analysis = llm_analysis.model_copy(
+                update={"conversation_finished": True, "next_questions": []}
+            )
 
     # Запоминаем темы отправляемых вопросов (после всех мутаций) — не переспрашивать.
     if not llm_analysis.conversation_finished:

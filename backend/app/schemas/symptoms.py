@@ -51,6 +51,26 @@ class NLPAnalysis(BaseModel):
     immunocompromised: bool = Field(default=False, description="Ослабленный иммунитет")
 
 
+class SymptomCorrection(BaseModel):
+    """Поправка LLM к разбору NLP текущего сообщения.
+
+    Только неопасные концепты: опасные (одышка, спутанность) и длительность
+    лихорадки решает только детерминированный Danger Checker до LLM.
+    """
+
+    concept: Literal[
+        "temperature",
+        "cough",
+        "sore_throat",
+        "headache",
+        "muscle_pain",
+        "chills",
+        "fatigue",
+        "nasal_congestion",
+    ]
+    status: Literal["present", "absent"]
+
+
 class LLMAnalysis(BaseModel):
     """Структурированный ответ основной LLM (JSON-контракт)."""
 
@@ -63,6 +83,16 @@ class LLMAnalysis(BaseModel):
     # Только то, что пользователь прямо сообщил; догадок не допускаем.
     duration_days: Optional[int] = Field(default=None, ge=0)
     onset_speed: Optional[Literal["sudden", "gradual"]] = None
+    # Проверка разбора NLP текущего сообщения: если JSON-контекст явно
+    # противоречит тексту пользователя, LLM возвращает поправку статуса.
+    # Пустой список — противоречий не найдено.
+    nlp_corrections: list[SymptomCorrection] = Field(default_factory=list)
+    # Факторы риска, которые NLP мог пропустить; заполняются только
+    # недостающие, существующие значения NLP не затираются.
+    age_years: Optional[int] = Field(default=None, ge=0)
+    pregnancy: Optional[bool] = None
+    chronic_conditions: list[str] = Field(default_factory=list)
+    immunocompromised: bool = False
     missing_information: list[str] = Field(default_factory=list)
     next_questions: list[str] = Field(default_factory=list)
     recommendation: Literal["in_person_doctor_visit", "urgent_medical_help"]

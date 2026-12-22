@@ -149,10 +149,12 @@ def test_fallback_questions_respects_limit_and_empty_when_all_covered():
             "headache", "nasal_congestion",
         )
     }
-    # Внезапность и факторы риска закрыты через known_topics (onset/risk),
+    # Внезапность и все факторы риска закрыты через known_topics,
     # а не через accumulated_symptoms.
     assert fallback_questions(
-        accumulated, [], known_topics={"onset_speed", "risk_factors"}
+        accumulated,
+        [],
+        known_topics={"onset_speed", "age", "pregnancy", "chronic_conditions", "immunocompromised"},
     ) == []
 
 
