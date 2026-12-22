@@ -1,0 +1,382 @@
+"""Формирование пользовательских ответов из результатов LLM и безопасности.
+
+Здесь живут только разрешённые тексты: предварительная оценка, рекомендации
+обратиться к врачу, безопасные рекомендации по самопомощи и экстренные
+предупреждения. Лекарства, дозировки и схемы лечения никогда не генерируются.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from typing import Optional, Union
+
+from ..schemas.symptoms import LLMAnalysis, MAX_QUESTIONS_PER_TURN
+
+__all__ = ["MAX_QUESTIONS_PER_TURN"]
+
+_QUESTION_MARKER_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*")
+
+
+def _clean_question(question: str) -> str:
+    """Убираем пустые вопросы и уже проставленную LLM нумерацию/маркеры."""
+    text = question.strip()
+    while True:
+        cleaned = _QUESTION_MARKER_RE.sub("", text).strip()
+        if cleaned == text:
+            break
+        text = cleaned
+    if len(text) >= 4 and text.startswith("**") and text.endswith("**"):
+        text = text[2:-2].strip()
+    return text
+
+
+# Заголовки-осколки классификаций: бейдж на фронте уже показывает статус,
+# повторять его в тексте ответа не нужно.
+_BADGE_HEADINGS = {
+    "недостаточно данных для оценки",
+    "похоже на грипп",
+    "картина нетипична для гриппа",
+}
+
+# Предложения, перечисляющие недостающие пункты: рассинхронизируют ответ
+# с пакетом вопросов и дублируют шаблон «недостаточно данных».
+_MISSING_ENUM_RE = re.compile(
+    r"без данных о|недостают|не хватает|не уточн", re.IGNORECASE
+)
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s*")
+_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _clean_explanation(text: str) -> str:
+    """Механическая очистка explanation от LLM.
+
+    Срезаем markdown-заголовки, списки и жирный шрифт; отбрасываем
+    строки-«осколки» (начало со строчной буквы, цифра/единица без
+    подлежащего, «и/или …») и предложения, перечисляющие недостающие
+    данные. Семантику (пересказ критериев) детерминистикой не ловим —
+    это ответственность промпта. Пустой результат → вызывающий код
+    подставит статический текст классификации.
+    """
+    lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = _HEADING_RE.sub("", raw_line)
+        line = _LIST_MARKER_RE.sub("", line)
+        line = line.replace("**", "").strip()
+        if not line:
+            continue
+        lowered = line.strip(" .!?:").lower()
+        if lowered in _BADGE_HEADINGS:
+            continue
+        first = line[0]
+        if first.isdigit() or first.islower() or line.lower().startswith("и/"):
+            continue  # строка-осколок, а не самостоятельное предложение
+        lines.append(line)
+    joined = "\n".join(lines)
+    if not joined:
+        return ""
+    kept = [
+        sentence
+        for sentence in _SENTENCE_SPLIT_RE.split(joined)
+        if sentence.strip(" .!?:").lower() not in _BADGE_HEADINGS
+        and not _MISSING_ENUM_RE.search(sentence)
+    ]
+    return "\n".join(sentence.strip() for sentence in kept if sentence.strip())
+
+GREETING = (
+    "Здравствуйте! Я информационный ИИ-помощник по теме гриппа. Я помогу оценить, "
+    "похожи ли ваши симптомы на симптомы гриппа, и подскажу, когда стоит обратиться к врачу.\n\n"
+    "Я не ставлю диагнозы и не назначаю лечение. Для оценки состояния и подтверждения "
+    "заболевания необходимо обратиться к медицинскому специалисту."
+)
+
+SELF_CARE_BLOCK = (
+    "Пока вы ожидаете консультацию врача, постарайтесь больше отдыхать, пить достаточно "
+    "жидкости и контролировать температуру тела. Эти меры не заменяют медицинскую консультацию."
+)
+
+LLM_UNAVAILABLE_REPLY = (
+    "Сейчас основная система анализа временно недоступна, поэтому я не могу дать "
+    "предварительную оценку симптомов. Рекомендую обратиться к врачу для очного "
+    "приёма и не откладывать это, если самочувствие ухудшается. Я продолжу "
+    "следить за потенциально опасными признаками."
+)
+
+EMERGENCY_REMINDER = (
+    "Экстренное предупреждение остаётся в силе: вы ранее описали симптом, который может "
+    "требовать срочной медицинской оценки. Не откладывайте обращение за помощью."
+)
+
+CLASSIFICATION_TEXTS = {
+    "flu_like": (
+        "По вашему описанию некоторые симптомы могут быть похожи на грипп. Однако по переписке "
+        "невозможно установить диагноз. Рекомендую обратиться к врачу для очной оценки состояния."
+    ),
+    "not_flu_like": (
+        "По вашему описанию явного сходства с типичной картиной гриппа не выявлено. Однако это "
+        "не исключает заболевание или другие причины недомогания. При ухудшении самочувствия "
+        "обратитесь к врачу."
+    ),
+    "uncertain": (
+        "По предоставленной информации недостаточно данных, чтобы оценить, похожи ли ваши "
+        "симптомы на грипп. Рекомендую обратиться к врачу для очного осмотра."
+    ),
+}
+
+
+URGENT_RECOMMENDATION_TEXT = (
+    "По вашему описанию состояние может требовать неотложной медицинской помощи. "
+    "Не откладывайте обращение за медицинской помощью: при ухудшении самочувствия "
+    "вызовите экстренную помощь."
+)
+
+# Детерминированная гарантия для сценария «не уверен»: независимо от того,
+# что написала LLM в explanation, в ответе всегда однозначно говорится об
+# очном приёме. Добавляется только если «очный» уже не упомянут.
+UNCERTAIN_IN_PERSON_TEXT = (
+    "Поскольку данных недостаточно для предварительной оценки, однозначно "
+    "рекомендую обратиться к врачу для очного приёма."
+)
+
+
+def build_assistant_reply(analysis: LLMAnalysis) -> str:
+    """Ответ пользователя из валидированного анализа LLM.
+
+    Рекомендацию urgent_medical_help не затираем общим текстом классификации:
+    срочность всегда доводится до пользователя первой. Основное объяснение —
+    поле explanation от LLM (учитывает накопленную историю); статичный текст
+    классификации — запасной вариант, если explanation пуст. Блок самопомощи
+    добавляем только на финальном ходу (без уточняющих вопросов), а не на
+    каждом вопросе — иначе он превращается в повторяющийся шум. Вопросы
+    отдаём пронумерованным списком за один ход; при финальном ходе вопросы
+    игнорируем, даже если модель прислала непустой список.
+    """
+    parts: list[str] = []
+    if analysis.recommendation == "urgent_medical_help":
+        parts.append(URGENT_RECOMMENDATION_TEXT)
+    explanation = _clean_explanation(analysis.explanation or "")
+    if explanation:
+        parts.append(explanation)
+    else:
+        parts.append(CLASSIFICATION_TEXTS.get(analysis.classification, CLASSIFICATION_TEXTS["uncertain"]))
+    # Гарантия сценария «не уверен»: однозначно рекомендуем очный приём,
+    # даже если explanation от LLM об этом не говорит. Перед вопросами,
+    # чтобы рекомендация не терялась в опросе. Подавляем только при
+    # точной фразе «очного приёма»/«очный приём»: «очного осмотра»
+    # недостаточно, иначе гарантия не сработает и у fallback-текста
+    # классификации тоже.
+    joined = "\n\n".join(parts).lower()
+    if (
+        analysis.classification == "uncertain"
+        and analysis.recommendation != "urgent_medical_help"
+        and "очного приёма" not in joined
+        and "очный приём" not in joined
+    ):
+        parts.append(UNCERTAIN_IN_PERSON_TEXT)
+    # Защита в глубину: websocket может менять next_questions через
+    # model_copy, минуя валидаторы схемы. Дедуплицируем и режем пакет.
+    questions: list[str] = []
+    if not analysis.conversation_finished:
+        seen: set[str] = set()
+        for raw in analysis.next_questions or []:
+            cleaned = _clean_question(raw)
+            if not cleaned or cleaned.lower() in seen:
+                continue
+            seen.add(cleaned.lower())
+            questions.append(cleaned)
+            if len(questions) >= MAX_QUESTIONS_PER_TURN:
+                break
+    if questions:
+        numbered = "\n".join(f"{i}. {question}" for i, question in enumerate(questions, start=1))
+        parts.append(
+            "Ответьте, пожалуйста, на несколько вопросов — можно не по порядку "
+            f"и не на все сразу:\n{numbered}"
+        )
+    elif analysis.recommendation != "urgent_medical_help":
+        parts.append(SELF_CARE_BLOCK)
+    return "\n\n".join(parts)
+
+
+# Страховочный опрос: ключевые пункты в порядке приоритета.
+# (concept в accumulated_symptoms, тема, вопрос)
+_FALLBACK_CHECKLIST: tuple[tuple[Optional[str], str, str], ...] = (
+    ("temperature", "temperature", "Какая у вас сейчас температура?"),
+    ("muscle_pain", "muscle_pain", "Есть ли ломота или боль в мышцах и суставах?"),
+    ("cough", "cough", "Есть ли у вас кашель?"),
+    ("sore_throat", "sore_throat", "Болит ли горло?"),
+    ("chills", "chills", "Есть ли у вас озноб — дрожь, холод?"),
+    ("fatigue", "fatigue", "Есть ли сильная усталость или слабость?"),
+    ("headache", "headache", "Болит ли у вас голова?"),
+    (None, "onset_speed", "Как началась болезнь — внезапно, в течение нескольких часов, или постепенно в течение 1–2 дней?"),
+    ("nasal_congestion", "nasal_congestion", "Есть ли насморк или заложенность носа?"),
+    (None, "risk_factors", "Сколько вам лет, и есть ли хронические заболевания, беременность или ослабленный иммунитет?"),
+)
+
+
+# Единая таблица тем вопросов: (ключ темы, concept в accumulated_symptoms,
+# фрагменты-стеммы). Используется и fallback-опросом, и фильтром заданных
+# вопросов, чтобы темы не расходились между ними.
+_QUESTION_TOPICS: tuple[tuple[str, Optional[str], tuple[str, ...]], ...] = (
+    ("temperature", "temperature", ("температур",)),
+    ("cough", "cough", ("каш",)),
+    ("sore_throat", "sore_throat", ("горл",)),
+    ("headache", "headache", ("голов",)),
+    ("muscle_pain", "muscle_pain", ("ломот", "мыщ")),
+    ("chills", "chills", ("озноб",)),
+    ("fatigue", "fatigue", ("усталост", "слабост")),
+    ("nasal_congestion", "nasal_congestion", ("насморк", "заложен")),
+    ("onset_speed", None, ("внезап", "постепенн", "началась болезнь", "начало болезни")),
+    ("risk_factors", None, ("хронич", "беременн", "иммунитет", "лет", "возраст")),
+)
+
+
+def _question_blob(assistant_history: Sequence[str]) -> str:
+    """Только строки-вопросы истории ассистента (с «?»).
+
+    Проза explanation (пересказ критериев, сводка ответов) не закрывает
+    темы: «задано» фиксируется только фактически заданным вопросом.
+    """
+    return "\n".join(text.lower() for text in assistant_history if "?" in text)
+
+
+def _topic_closed(
+    topic: str,
+    concept: Optional[str],
+    accumulated_symptoms: dict,
+    known_topics: Optional[set[str]],
+    asked_topics: Optional[set[str]],
+    question_blob: str,
+) -> bool:
+    """Тема закрыта, если признак накоплен, тема известна из состояния,
+    тема уже задавалась ранее или её стеммы встречаются в вопросах истории."""
+    if concept is not None and concept in accumulated_symptoms:
+        return True
+    if known_topics and topic in known_topics:
+        return True
+    if asked_topics and topic in asked_topics:
+        return True
+    return any(
+        fragment in question_blob
+        for topic_key, _concept, fragments in _QUESTION_TOPICS
+        if topic_key == topic
+        for fragment in fragments
+    )
+
+
+def fallback_questions(
+    accumulated_symptoms: dict,
+    assistant_history: list[str],
+    limit: int = MAX_QUESTIONS_PER_TURN,
+    known_topics: Optional[set[str]] = None,
+    asked_topics: Optional[set[str]] = None,
+) -> list[str]:
+    """Пакет неопрошенных ключевых вопросов, если LLM не задала уточнения.
+
+    Пункт считается опрошенным, если признак уже есть в накопленных
+    симптомах сессии (present или absent), тема уже известна из накопленного
+    состояния (`known_topics`), тема уже задавалась (`asked_topics`) или её
+    стеммы встречались в вопросах истории ассистента. Возвращаем до
+    `limit` вопросов в порядке приоритета; пустой список — все пункты
+    опрошены.
+    """
+    blob = _question_blob(assistant_history)
+    questions: list[str] = []
+    for concept, topic, question in _FALLBACK_CHECKLIST:
+        if len(questions) >= limit:
+            break
+        if _topic_closed(topic, concept, accumulated_symptoms, known_topics, asked_topics, blob):
+            continue
+        questions.append(question)
+    return questions
+
+
+def topics_for_question(question: str) -> set[str]:
+    """Темы, которые затрагивает один вопрос (по стеммам таблицы тем)."""
+    lowered = question.lower()
+    return {
+        topic
+        for topic, _concept, fragments in _QUESTION_TOPICS
+        if any(fragment in lowered for fragment in fragments)
+    }
+
+
+def filter_asked_questions(
+    questions: list[str],
+    accumulated_symptoms: dict,
+    assistant_history: list[str],
+    known_topics: Optional[set[str]] = None,
+    asked_topics: Optional[set[str]] = None,
+) -> list[str]:
+    """Отбрасывает вопросы по уже накопленным/заданным темам.
+
+    Вопрос отбрасывается только если закрыты ВСЕ темы, которые он
+    затрагивает (составной вопрос о кашле и горле не режется по одному
+    совпавшему фрагменту). Тема считается закрытой, если признак уже в
+    `accumulated_symptoms`, тема уже известна из накопленного состояния
+    (`known_topics`), тема уже задавалась (`asked_topics`) или её стеммы
+    встречались в вопросах истории ассистента. Порядок и формулировки
+    оставшихся вопросов не меняются.
+    """
+    blob = _question_blob(assistant_history)
+    kept: list[str] = []
+    for question in questions:
+        matched = [
+            (topic, concept)
+            for topic, concept, fragments in _QUESTION_TOPICS
+            if any(fragment in question.lower() for fragment in fragments)
+        ]
+        if matched and all(
+            _topic_closed(topic, concept, accumulated_symptoms, known_topics, asked_topics, blob)
+            for topic, concept in matched
+        ):
+            continue
+        kept.append(question)
+    return kept
+
+
+# Номера экстренной помощи, печатаемые в safety-сообщениях:
+# 112 — общий (ЕС), 103 — скорая помощь РФ. Фиксированы, не настраиваются
+# через env: номера — константа домена, а не конфигурация развёртывания.
+EMERGENCY_NUMBERS: list[str] = ["112", "103"]
+
+
+def _format_emergency_numbers(emergency_numbers: Union[str, Sequence[str]]) -> str:
+    """Форматирует номера экстренной помощи: «по номеру 911» / «по номерам 112 и 103»."""
+    numbers = [emergency_numbers] if isinstance(emergency_numbers, str) else list(emergency_numbers)
+    numbers = [str(number).strip() for number in numbers if str(number).strip()]
+    if not numbers:
+        numbers = ["112"]
+    if len(numbers) == 1:
+        return f"по номеру {numbers[0]}"
+    if len(numbers) == 2:
+        return f"по номерам {numbers[0]} и {numbers[1]}"
+    return f"по номерам {', '.join(numbers[:-1])} и {numbers[-1]}"
+
+
+def build_safety_reply(
+    danger_type: Optional[str],
+    subject: str = "user",
+) -> str:
+    """Программное экстренное предупреждение (без обращения к LLM)."""
+    numbers_text = _format_emergency_numbers(EMERGENCY_NUMBERS)
+    if subject == "other":
+        return (
+            "По вашему описанию у другого человека есть симптом, который может требовать "
+            "срочной медицинской оценки. Не откладывайте обращение за помощью для этого "
+            f"человека. Срочно обратитесь за медицинской помощью {numbers_text} "
+            "или по местному номеру экстренной помощи."
+        )
+    return (
+        "Вы описали симптом, который может требовать срочной медицинской оценки. "
+        f"Не откладывайте обращение за помощью. Срочно обратитесь за медицинской помощью "
+        f"{numbers_text} или по местному номеру экстренной помощи."
+    )
+
+
+def build_emergency_reminder() -> str:
+    return (
+        f"{EMERGENCY_REMINDER} Срочно обратитесь за медицинской помощью "
+        f"{_format_emergency_numbers(EMERGENCY_NUMBERS)} или по местному номеру "
+        "экстренной помощи."
+    )

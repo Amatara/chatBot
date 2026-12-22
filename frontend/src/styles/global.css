@@ -1,0 +1,321 @@
+:root {
+  --bg: #f4f7f9;
+  --surface: #ffffff;
+  --text: #1e2a32;
+  --muted: #5b6b76;
+  --primary: #1f6f8b;
+  --primary-dark: #17586f;
+  --assistant-bg: #e8f1f5;
+  --user-bg: #1f6f8b;
+  --user-text: #ffffff;
+  --danger-bg: #fdf0ef;
+  --danger-border: #d64541;
+  --danger-text: #8c2b28;
+  --ok: #2e7d52;
+  --radius: 14px;
+  --shadow: 0 1px 3px rgba(20, 40, 55, 0.08);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 16px;
+  gap: 12px;
+}
+
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+
+.app-header__brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.app-header__icon {
+  font-size: 28px;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.app-header p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.connection-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.connection-status__dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #b0bec5;
+}
+
+.connection-status--open .connection-status__dot {
+  background: var(--ok);
+}
+
+.connection-status--reconnecting .connection-status__dot,
+.connection-status--connecting .connection-status__dot {
+  background: #d99a26;
+}
+
+.app__main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 16px;
+  box-shadow: var(--shadow);
+  /* min-height: 0 — иначе flex-ребёнок не сожмётся ниже контента
+     и окно сообщений не получит остаток высоты. */
+  min-height: 0;
+}
+
+.app__error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff6e5;
+  color: #7a4d00;
+  font-size: 14px;
+}
+
+.chat-window {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px;
+}
+
+.chat-window__empty {
+  color: var(--muted);
+  text-align: center;
+}
+
+.chat-message {
+  display: flex;
+}
+
+.chat-message--user {
+  justify-content: flex-end;
+}
+
+.chat-message__bubble {
+  max-width: 78%;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+
+.chat-message__bubble p {
+  margin: 0;
+}
+
+.chat-message__bubble ol {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.chat-message__bubble p + p,
+.chat-message__bubble p + ol,
+.chat-message__bubble ol + p,
+.chat-message__bubble ol + ol {
+  margin-top: 8px;
+}
+
+.chat-message__bubble li + li {
+  margin-top: 4px;
+}
+
+.chat-message--assistant .chat-message__bubble {
+  background: var(--assistant-bg);
+}
+
+.chat-message--user .chat-message__bubble {
+  background: var(--user-bg);
+  color: var(--user-text);
+}
+
+.classification-badge {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--primary-dark);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chat-input {
+  display: flex;
+  gap: 8px;
+}
+
+.chat-input input {
+  flex: 1;
+  padding: 12px 14px;
+  border: 1px solid #cfdbe2;
+  border-radius: 999px;
+  font-size: 15px;
+}
+
+.chat-input input:disabled {
+  background: #eef2f4;
+  color: var(--muted);
+}
+
+.chat-input button,
+.safety-alert__button,
+.app-footer button {
+  padding: 12px 18px;
+  border: none;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.chat-input button:disabled {
+  background: #9fb6c2;
+  cursor: not-allowed;
+}
+
+.typing-indicator {
+  display: flex;
+  gap: 5px;
+  padding: 12px 14px;
+  background: var(--assistant-bg);
+  border-radius: var(--radius);
+}
+
+.typing-indicator--inline {
+  padding: 2px 0;
+  background: none;
+}
+
+.typing-indicator span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  animation: typing 1.2s infinite;
+}
+
+.typing-indicator span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.typing-indicator span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes typing {
+  0%, 60%, 100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+.safety-alert {
+  border: 2px solid var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+
+.safety-alert h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.safety-alert p {
+  margin: 6px 0;
+  line-height: 1.45;
+}
+
+.safety-alert__button {
+  margin-top: 10px;
+  background: var(--danger-border);
+}
+
+.app-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.app-footer p {
+  margin: 0;
+}
+
+@media (max-width: 560px) {
+  .app {
+    padding: 10px;
+  }
+
+  .app-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .chat-message__bubble {
+    max-width: 90%;
+  }
+
+  .app-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

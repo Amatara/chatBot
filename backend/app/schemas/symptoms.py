@@ -1,0 +1,120 @@
+"""Pydantic-схемы результатов NLP-анализа и ответов LLM."""
+
+from __future__ import annotations
+
+import re
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, model_validator
+
+# Верхняя граница пакета вопросов за один ход: 3–4 независимых вопроса
+# (см. системный промпт). Больше — утомляет пользователя и повышает риск
+# пропусков; один — затягивает опрос на 7+ обменов.
+MAX_QUESTIONS_PER_TURN = 4
+
+_QUESTION_MARKER_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*")
+
+SymptomStatus = Literal["present", "absent", "unknown"]
+SymptomSubject = Literal["user", "other"]
+SymptomTemporality = Literal["current", "past", "hypothetical"]
+Confidence = Literal["high", "medium", "low"]
+
+
+class DetectedSymptom(BaseModel):
+    """Один извлечённый признак из свободного текста пользователя."""
+
+    concept: str = Field(..., description="Машинный идентификатор понятия, напр. shortness_of_breath")
+    status: SymptomStatus = Field(..., description="present / absent / unknown")
+    subject: SymptomSubject = Field(default="user", description="user — пользователь, other — другой человек")
+    temporality: SymptomTemporality = Field(default="current", description="current / past / hypothetical")
+    evidence: str = Field(..., description="Исходная формулировка пользователя")
+    confidence: Confidence = Field(default="high")
+
+
+class NLPAnalysis(BaseModel):
+    """Структурированный результат предварительной обработки текста."""
+
+    detected_symptoms: list[DetectedSymptom] = Field(default_factory=list)
+    danger_candidates: list[str] = Field(default_factory=list)
+    requires_clarification: bool = False
+    clarification_question: Optional[str] = None
+    fever_duration_days: Optional[int] = Field(
+        default=None, description="Длительность высокой температуры в днях, если указана"
+    )
+    fever_is_high: bool = Field(default=False, description="Есть ли указание на высокую температуру")
+    onset_speed: Optional[Literal["sudden", "gradual"]] = Field(
+        default=None, description="Скорость начала болезни: sudden / gradual"
+    )
+    symptom_duration_days: Optional[int] = Field(
+        default=None, description="Длительность болезни в днях (отдельно от лихорадки)"
+    )
+    age_years: Optional[int] = Field(default=None, description="Возраст пользователя в годах")
+    pregnancy: Optional[bool] = Field(default=None, description="Беременность: True/False, None — неизвестно")
+    chronic_conditions: list[str] = Field(default_factory=list, description="Хронические болезни")
+    immunocompromised: bool = Field(default=False, description="Ослабленный иммунитет")
+    raw_text: str = Field(default="", description="Исходный текст пользователя (не логируется)")
+
+
+class LLMAnalysis(BaseModel):
+    """Структурированный ответ основной LLM (JSON-контракт)."""
+
+    classification: Literal["flu_like", "not_flu_like", "uncertain"]
+    symptoms: list[str] = Field(default_factory=list)
+    duration: Optional[str] = None
+    temperature: Optional[str] = None
+    missing_information: list[str] = Field(default_factory=list)
+    # Пакет независимых уточняющих вопросов за один ход (3–4, см. промпт).
+    # Пустой массив — вопросов нет (в т.ч. на финальном ходе).
+    next_questions: list[str] = Field(default_factory=list)
+    recommendation: Literal["in_person_doctor_visit", "urgent_medical_help"]
+    explanation: str = ""
+    conversation_finished: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_next_questions(cls, data: object) -> object:
+        """Принимаем устаревший `next_question` (строка) и строку вместо списка.
+
+        Защищает от LLM, вернувшей прежний формат, и от моков/фикстур до
+        миграции: один вопрос превращается в одноэлементный список.
+        """
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if "next_questions" not in data and "next_question" in data:
+            legacy = data.pop("next_question")
+            data["next_questions"] = [legacy] if isinstance(legacy, str) and legacy.strip() else []
+        elif isinstance(data.get("next_questions"), str):
+            value = data["next_questions"]
+            data["next_questions"] = [value] if value.strip() else []
+        return data
+
+    @staticmethod
+    def _question_key(question: str) -> str:
+        """Ключ для дедупликации: без маркеров списка, markdown и регистра."""
+        text = _QUESTION_MARKER_RE.sub("", question.strip())
+        return " ".join(text.replace("*", "").lower().split())
+
+    @model_validator(mode="after")
+    def _bound_next_questions(self) -> "LLMAnalysis":
+        """Дедуплицируем пакет, режем до MAX_QUESTIONS_PER_TURN и очищаем
+        при финальном ходе.
+
+        Мягкая нормализация, а не Field(max_length=...): избыток вопросов
+        модели не должен ронять весь анализ в LLM-unavailable.
+        """
+        if self.conversation_finished:
+            self.next_questions = []
+            return self
+        seen: set[str] = set()
+        unique: list[str] = []
+        for question in self.next_questions:
+            key = self._question_key(question)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            unique.append(question)
+            if len(unique) >= MAX_QUESTIONS_PER_TURN:
+                break
+        self.next_questions = unique
+        return self

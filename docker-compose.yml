@@ -1,0 +1,47 @@
+services:
+  backend:
+    build: ./backend
+    # Единственный .env — в корне проекта; его же читает локальный uvicorn.
+    env_file:
+      - path: ./.env
+        required: false
+    extra_hosts:
+      # Чтобы backend-контейнер мог обратиться к локальному LLM-серверу на хосте:
+      # LM Studio:  LLM_BASE_URL=http://host.docker.internal:1234/v1
+      # Ollama:     LLM_BASE_URL=http://host.docker.internal:11434/v1
+      - "host.docker.internal:host-gateway"
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-30}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-3072}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-auto}
+      LLM_DISABLE_THINKING: ${LLM_DISABLE_THINKING:-true}
+      LLM_STREAMING: ${LLM_STREAMING:-true}
+      NLP_MODE: ${NLP_MODE:-rules}
+      NLP_MODEL_NAME: ${NLP_MODEL_NAME:-}
+      HIGH_TEMP_THRESHOLD_C: ${HIGH_TEMP_THRESHOLD_C:-38.0}
+      FEVER_DURATION_DANGER_DAYS: ${FEVER_DURATION_DANGER_DAYS:-3}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-3600}
+      MAX_MESSAGE_LENGTH: ${MAX_MESSAGE_LENGTH:-2000}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-30}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8080:80"
