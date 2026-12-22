@@ -73,6 +73,15 @@ def test_fever_duration_and_high(parser):
     assert "prolonged_high_temperature" not in analysis.danger_candidates
 
 
+def test_duration_colloquial_dnya_number(parser):
+    # Разговорная частица «дня» стоит перед числом: «дня 4 назад».
+    assert parser.parse("я заболел дня 4 назад").symptom_duration_days == 4
+    assert parser.parse("я заболел дня четыре назад").symptom_duration_days == 4
+    analysis = parser.parse("высокая температура дня 4 назад")
+    assert analysis.fever_duration_days == 4
+    assert analysis.fever_is_high is True
+
+
 def test_confusion_detected(parser):
     for text in (
         "Я плохо понимаю, где нахожусь, сознание путается",

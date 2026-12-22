@@ -5,6 +5,9 @@ from app.schemas.symptoms import LLMAnalysis
 from app.services.response_generator import (
     MAX_QUESTIONS_PER_TURN,
     SELF_CARE_BLOCK,
+    UNCERTAIN_IN_PERSON_TEXT,
+    URGENT_RECOMMENDATION_TEXT,
+    _clean_explanation,
     build_assistant_reply,
     fallback_questions,
 )
@@ -26,6 +29,14 @@ def test_prompt_has_classification_thresholds_and_finish_rule():
     assert "conversation_finished: true" in SYSTEM_PROMPT
     assert "next_questions: []" in SYSTEM_PROMPT
     assert "subfebrile" in SYSTEM_PROMPT
+
+
+def test_prompt_requires_typed_enrichment_fields():
+    # LLM подставляет в память NLP то, что детерминированный разбор
+    # пропустил: длительность в днях и темп начала — только прямо сообщённые.
+    assert '"duration_days"' in SYSTEM_PROMPT
+    assert '"onset_speed"' in SYSTEM_PROMPT
+    assert '"sudden"' in SYSTEM_PROMPT and '"gradual"' in SYSTEM_PROMPT
 
 
 def test_prompt_asks_batch_of_independent_questions():
@@ -224,8 +235,6 @@ def test_llm_analysis_drops_questions_on_finished_turn():
 
 
 def test_clean_explanation_strips_headings_markdown_and_fragments():
-    from app.services.response_generator import _clean_explanation
-
     raw = (
         "## Недостаточно данных для оценки\n"
         "38,0 °C и/или выраженную ломоту, внезапное начало\n"
@@ -240,8 +249,6 @@ def test_clean_explanation_strips_headings_markdown_and_fragments():
 
 
 def test_clean_explanation_drops_missing_information_sentences():
-    from app.services.response_generator import _clean_explanation
-
     assert _clean_explanation(
         "Пока известно: кашель и головная боль. Без данных о температуре "
         "и ломоте предварительная оценка невозможна."
@@ -270,17 +277,136 @@ def test_build_assistant_reply_cleans_dirty_explanation():
 
 
 def test_uncertain_in_person_guarantee_not_suppressed_by_ocular_exam():
-    from app.services.response_generator import UNCERTAIN_IN_PERSON_TEXT
-
     analysis = LLMAnalysis(
         classification="uncertain",
         recommendation="in_person_doctor_visit",
         explanation="Пока известно: кашель. Рекомендую очный осмотр.",
-        next_questions=["Какая у вас температура?"],
+        conversation_finished=True,
     )
     # «Очного осмотра» недостаточно: гарантия требует точную фразу
     # «очного приёма», поэтому текст добавляется и так.
     assert UNCERTAIN_IN_PERSON_TEXT in build_assistant_reply(analysis)
+
+
+def test_uncertain_asking_turn_strips_doctor_recommendation_from_explanation():
+    analysis = LLMAnalysis(
+        classification="uncertain",
+        recommendation="in_person_doctor_visit",
+        explanation=(
+            "Пока известно: кашель. Рекомендую обратиться к врачу для очного приёма."
+        ),
+        next_questions=["Какая у вас температура?"],
+    )
+    reply = build_assistant_reply(analysis)
+    # Промпт может не сработать на локальной модели: детерминистика
+    # убирает рекомендацию из explanation хода с вопросами.
+    assert "Пока известно: кашель." in reply
+    assert "Какая у вас температура?" in reply
+    assert "очного приёма" not in reply
+
+
+def test_empty_explanation_uncertain_doctor_recommendation_only_on_final_turn():
+    asking = LLMAnalysis(
+        classification="uncertain",
+        recommendation="in_person_doctor_visit",
+        next_questions=["Какая у вас температура?"],
+    )
+    asking_reply = build_assistant_reply(asking)
+    assert "Какая у вас температура?" in asking_reply
+    assert "очного приёма" not in asking_reply
+    assert "очного осмотра" not in asking_reply
+    assert "обратиться к врачу" not in asking_reply
+
+    final = LLMAnalysis(
+        classification="uncertain",
+        recommendation="in_person_doctor_visit",
+        conversation_finished=True,
+    )
+    assert "очного приёма" in build_assistant_reply(final)
+
+
+def test_doctor_recommendation_paraphrases_stripped_on_asking_turn():
+    variants = [
+        "Рекомендую обратиться к врачу для очного приема.",  # «е» вместо «ё»
+        "Сходите к доктору для очной оценки.",
+        "Посетите врача как можно скорее.",
+        "Обратитесь к медицинскому специалисту.",
+        "Не откладывайте обращение за медицинской помощью.",
+    ]
+    for variant in variants:
+        analysis = LLMAnalysis(
+            classification="uncertain",
+            recommendation="in_person_doctor_visit",
+            explanation=f"Пока известно: кашель. {variant}",
+            next_questions=["Какая у вас температура?"],
+        )
+        reply = build_assistant_reply(analysis)
+        assert "Пока известно: кашель." in reply, variant
+        assert "Какая у вас температура?" in reply, variant
+        assert variant.lower() not in reply.lower(), variant
+
+
+def test_empty_explanation_asking_turn_uses_neutral_text_for_all_classifications():
+    for classification in ("flu_like", "not_flu_like", "uncertain"):
+        analysis = LLMAnalysis(
+            classification=classification,
+            recommendation="in_person_doctor_visit",
+            next_questions=["Какая у вас температура?"],
+        )
+        reply = build_assistant_reply(analysis).lower()
+        assert "какая у вас температура?" in reply
+        assert "обратиться к врачу" not in reply
+        assert "обратитесь к врачу" not in reply
+        assert "очного" not in reply
+
+    # Финальные ходы: doctor-формулировки статических текстов сохраняются.
+    assert "очной оценки" in build_assistant_reply(
+        LLMAnalysis(classification="flu_like", recommendation="in_person_doctor_visit", conversation_finished=True)
+    ).lower()
+    assert "обратитесь к врачу" in build_assistant_reply(
+        LLMAnalysis(classification="not_flu_like", recommendation="in_person_doctor_visit", conversation_finished=True)
+    ).lower()
+
+
+def test_questions_cleaned_to_empty_counts_as_conclusion():
+    base = LLMAnalysis(
+        classification="uncertain",
+        recommendation="in_person_doctor_visit",
+        explanation="Пока известно: кашель.",
+    )
+    analysis = base.model_copy(update={"next_questions": ["", "1. "]})
+    reply = build_assistant_reply(analysis)
+    assert UNCERTAIN_IN_PERSON_TEXT in reply
+    assert SELF_CARE_BLOCK in reply
+    assert "Ответьте, пожалуйста" not in reply
+
+
+def test_urgent_with_questions_keeps_doctor_sentence_in_explanation():
+    analysis = LLMAnalysis(
+        classification="uncertain",
+        recommendation="urgent_medical_help",
+        explanation="Пока известно: одышка. Обратитесь к врачу срочно.",
+        next_questions=["Есть ли кашель?"],
+    )
+    reply = build_assistant_reply(analysis)
+    assert URGENT_RECOMMENDATION_TEXT in reply
+    assert "Обратитесь к врачу срочно." in reply
+    assert UNCERTAIN_IN_PERSON_TEXT not in reply
+    assert SELF_CARE_BLOCK not in reply
+
+
+def test_single_sentence_explanation_with_recommendation_falls_back_neutral():
+    analysis = LLMAnalysis(
+        classification="uncertain",
+        recommendation="in_person_doctor_visit",
+        explanation="Пока известно: кашель, рекомендую очный приём.",
+        next_questions=["Какая у вас температура?"],
+    )
+    reply = build_assistant_reply(analysis)
+    # Одно предложение с рекомендацией вырезается целиком → нейтральный fallback.
+    assert "очного приёма" not in reply
+    assert "пока недостаточно данных" in reply.lower()
+    assert "Какая у вас температура?" in reply
 
 
 def test_build_assistant_reply_dedups_and_caps_questions_via_model_copy():

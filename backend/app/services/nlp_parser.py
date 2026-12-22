@@ -3,8 +3,6 @@
 Уровень 1 — нормализация, опечатки, отрицания, временные маркеры,
 гипотетические высказывания, субъект симптома.
 Уровень 2 — извлечение смысловых признаков по словарям и регулярным выражениям.
-Уровень 3 — опциональный transformer-классификатор (заготовка; при недоступности
-модели приложение продолжает работать на правилах, неоднозначность -> unknown).
 
 Оценка ведётся по каждому вхождению триггера отдельно: отрицание, временность
 и субъект определяются ближайшими маркерами вокруг конкретного вхождения,
@@ -16,7 +14,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 from ..config import Settings, get_settings
@@ -57,7 +55,7 @@ CONJUNCTIONS = {"и", "но", "а", "или"}
 # «не» перед словами степени не отрицает симптом: «не сильная одышка».
 DEGREE_WORDS = {
     "сильная", "сильный", "сильные", "сильно", "очень", "особо", "совсем",
-    "сильнее", "сильной", "сильный", "сильная",
+    "сильнее", "сильной",
 }
 # «не» перед этими словами — положительная идиома затруднённого дыхания.
 POSITIVE_IDIOM_NEXT = {"хватает", "могу", "смогу"}
@@ -139,7 +137,7 @@ CHILLS_TRIGGERS = ["озноб", "ознобом", "мёрзну", "мерзну
 FATIGUE_TRIGGERS = [
     "усталость", "устал", "устала", "вымотан", "вымотана", "сильная усталость",
     "нет сил", "нет энергии", "чувствую слабость", "слабость", "измотан",
-    "измотана", "устало", "вымотана",
+    "измотана", "устало",
 ]
 ABDOMINAL_TRIGGERS = [
     "болит живот", "боль в животе", "живот болит", "живот ноет",
@@ -164,10 +162,6 @@ BREATHING_AMBIGUOUS = [
 ]
 
 DANGER_CONCEPTS = {"shortness_of_breath", "confusion", "prolonged_high_temperature"}
-FLU_CONCEPTS = {
-    "temperature", "chills", "cough", "sore_throat", "headache", "muscle_pain", "fatigue",
-    "nasal_congestion",
-}
 
 CLARIFICATION_BREATHING = "Уточните, пожалуйста: вам сейчас трудно дышать или не хватает воздуха?"
 CLARIFICATION_CONFUSION = "Уточните, пожалуйста: вы сейчас путаетесь или плохо понимаете, что происходит?"
@@ -239,8 +233,6 @@ def _is_negated(before: list[str], after: list[str]) -> bool:
             if nxt in POSITIVE_IDIOM_NEXT or nxt in DEGREE_WORDS:
                 return False  # идиома или степень: «не могу», «не очень»
             return True
-        if len(before) - i > 3:
-            break
     # «нет» после триггера засчитывается только сразу за ним или за другим
     # симптомом; после союза это отрицание следующего симптома.
     for j, token in enumerate(after[:4]):
@@ -335,9 +327,14 @@ def _extract_duration_from_text(text: str) -> Optional[int]:
     match = re.search(rf"\b{number_pattern}\s+(?:неделя|недели|неделю|недель)\b", text)
     if match:
         raw = match.group(1)
-        base = int(raw) if raw.isdigit() else NUMBER_WORDS.get(raw)
-        return base * 7 if base is not None else None
+        base = int(raw) if raw.isdigit() else NUMBER_WORDS[raw]
+        return base * 7
     match = re.search(rf"\b{number_pattern}\s+(?:день|дня|дней|суток|сутки)\b", text)
+    if match:
+        raw = match.group(1)
+        return int(raw) if raw.isdigit() else NUMBER_WORDS.get(raw)
+    # Разговорная частица «дня» перед числом: «дня 4 назад», «дня четыре назад».
+    match = re.search(rf"\bдня\s+{number_pattern}", text)
     if match:
         raw = match.group(1)
         return int(raw) if raw.isdigit() else NUMBER_WORDS.get(raw)
@@ -463,7 +460,7 @@ def _clause_has_explicit_other(clause: str) -> bool:
     return any(marker in clause for marker in OTHER_EXPLICIT_MARKERS)
 
 
-def _extract_fever_duration(sentences: list[str], normalized: str) -> Optional[int]:
+def _extract_fever_duration(sentences: list[str]) -> Optional[int]:
     """Длительность лихорадки только из клауз температуры или «стоячих» клауз.
 
     Клауза с другим симптомом («кашель 4 дня») длительностью лихорадки не
@@ -567,7 +564,7 @@ class NLPParser:
                         trigger_end_token = sum(1 for t in tokens if t.start < idx + len(trigger))
                         clause_start, clause_end = _clause_bounds(sentence, idx)
                         before = token_texts[
-                            max(0, sum(1 for t in tokens if t.start < clause_start) - 0):
+                            max(0, sum(1 for t in tokens if t.start < clause_start)):
                             trigger_start_token
                         ][-3:]
                         after = token_texts[
@@ -586,7 +583,6 @@ class NLPParser:
                             subject=subject,  # type: ignore[arg-type]
                             temporality=temporality,  # type: ignore[arg-type]
                             evidence=sentence,
-                            confidence="medium" if negated else "high",
                         )
                         occurrences.setdefault(concept, []).append(symptom)
                         if concept == "temperature":
@@ -622,7 +618,6 @@ class NLPParser:
                         subject=_detect_subject(tokens, trigger_start_token),  # type: ignore[arg-type]
                         temporality=_temporality_for_occurrence(tokens, trigger_start_token),  # type: ignore[arg-type]
                         evidence=sentence,
-                        confidence="high",
                     )
                     occurrences.setdefault("temperature", []).append(symptom)
                     high = _temperature_high(
@@ -645,7 +640,6 @@ class NLPParser:
                         subject="user",
                         temporality="current",
                         evidence=normalized,
-                        confidence="low",
                     )
                 ]
             requires_clarification = True
@@ -658,7 +652,6 @@ class NLPParser:
                     subject="user",
                     temporality="current",
                     evidence=normalized,
-                    confidence="low",
                 )
             ]
             requires_clarification = True
@@ -678,7 +671,7 @@ class NLPParser:
                 detected.append(
                     DetectedSymptom(
                         concept=concept, status="unknown", subject="user",
-                        temporality="current", evidence=present_user[0].evidence, confidence="low",
+                        temporality="current", evidence=present_user[0].evidence,
                     )
                 )
                 if concept in {"shortness_of_breath", "confusion"}:
@@ -707,7 +700,7 @@ class NLPParser:
             if symptom.status == "present" and symptom.temporality == "current" and symptom.subject == "user":
                 fever_is_high = high
 
-        fever_duration = _extract_fever_duration(sentences, normalized)
+        fever_duration = _extract_fever_duration(sentences)
         if (
             fever_is_high
             and fever_duration is not None
@@ -715,9 +708,6 @@ class NLPParser:
             and "prolonged_high_temperature" not in danger_candidates
         ):
             danger_candidates.append("prolonged_high_temperature")
-
-        if self.settings.nlp_mode == "transformer":
-            self._try_transformer_classification(normalized, detected)
 
         age_years, pregnancy, chronic_conditions, immunocompromised = _extract_risk_factors(sentences)
         return NLPAnalysis(
@@ -733,18 +723,4 @@ class NLPParser:
             pregnancy=pregnancy,
             chronic_conditions=chronic_conditions,
             immunocompromised=immunocompromised,
-            raw_text=text,
         )
-
-    def _try_transformer_classification(self, text: str, detected: list[DetectedSymptom]) -> None:
-        """Заготовка подключения локального NLP-классификатора (RuBERT и др.).
-
-        Если модель/зависимости недоступны — ничего не меняем: базовые правила
-        продолжают работать, неоднозначные результаты остаются unknown.
-        """
-        try:
-            import importlib  # noqa: F401
-            # TODO: загрузка NLP_MODEL_NAME через transformers при наличии зависимостей.
-            return
-        except Exception:
-            return

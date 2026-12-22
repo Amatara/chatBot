@@ -15,17 +15,6 @@ class UserMessage(BaseModel):
     message: str = Field(..., min_length=1)
 
 
-class ResetMessage(BaseModel):
-    type: Literal["reset"] = "reset"
-
-
-class ResyncMessage(BaseModel):
-    type: Literal["resync"] = "resync"
-
-
-IncomingEvent = UserMessage | ResetMessage | ResyncMessage
-
-
 class ProcessingEvent(BaseModel):
     type: Literal["processing"] = "processing"
     message_id: Optional[str] = None
@@ -80,17 +69,6 @@ class SessionResetEvent(BaseModel):
         "Новый диалог не означает исчезновения ранее описанного симптома "
         "и не отменяет рекомендацию обратиться за помощью."
     )
-
-
-OutgoingEvent = (
-    ProcessingEvent
-    | AssistantMessage
-    | AssistantDelta
-    | ClarificationRequired
-    | SafetyAlert
-    | ErrorEvent
-    | SessionResetEvent
-)
 
 
 def event_to_dict(event: BaseModel) -> dict[str, Any]:

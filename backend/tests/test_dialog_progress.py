@@ -20,7 +20,6 @@ from app.services.response_generator import (
 from app.api.websocket import _known_topics_from_session
 from app.services.symptom_analyzer import build_messages
 from app.services.symptom_extractor import SymptomExtractor
-from app.services.llm_service import LLMUnavailableError
 
 
 @pytest.fixture()
@@ -255,9 +254,9 @@ class FakeLLMService:
 
 @pytest.fixture()
 def make_client():
-    def factory(llm=None, **settings_kwargs):
+    def factory(llm, **settings_kwargs):
         settings = Settings(llm_provider="mock", **settings_kwargs)
-        return TestClient(create_app(settings=settings, llm_service=llm or FakeLLMService({})))
+        return TestClient(create_app(settings=settings, llm_service=llm))
 
     return factory
 

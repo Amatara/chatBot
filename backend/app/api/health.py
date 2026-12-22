@@ -14,6 +14,5 @@ async def health(request: Request) -> dict:
         "status": "ok",
         "llm_provider": settings.effective_llm_provider,
         "llm_model": settings.llm_model,
-        "nlp_mode": settings.nlp_mode,
         "emergency_numbers": EMERGENCY_NUMBERS,
     }

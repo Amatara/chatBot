@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -14,7 +14,6 @@ class ChatMessage(BaseModel):
 
     role: Literal["user", "assistant", "system"]
     content: str
-    message_id: Optional[str] = None
 
 
 class SessionState(BaseModel):
@@ -43,4 +42,3 @@ class SessionState(BaseModel):
     llm_turn_count: int = 0
     created_at: float = 0.0
     updated_at: float = 0.0
-    extra: dict[str, Any] = Field(default_factory=dict)

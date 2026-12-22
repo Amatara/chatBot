@@ -10,16 +10,26 @@ from __future__ import annotations
 
 import threading
 import time
-import uuid
 from typing import Optional
 
 from ..config import Settings, get_settings
 from ..schemas.chat import ChatMessage, SessionState
-from ..schemas.symptoms import DetectedSymptom, NLPAnalysis
+from ..schemas.symptoms import DetectedSymptom, LLMAnalysis, NLPAnalysis
 
-
-def new_session_id() -> str:
-    return uuid.uuid4().hex
+# Концепты, которые LLM вправе только дополнять, если NLP их не распознал:
+# точное машинное id либо стемы свободной формулировки (русский/английский).
+# Опасные концепты (shortness_of_breath, confusion) намеренно отсутствуют:
+# их решает только детерминированный Danger Checker, до LLM.
+_LLM_SYMPTOM_STEMS: dict[str, tuple[str, ...]] = {
+    "temperature": ("temperature", "температур", "жар", "лихорадк"),
+    "cough": ("cough", "каш"),
+    "muscle_pain": ("muscle_pain", "ломот", "мышечн", "боль в мышцах"),
+    "sore_throat": ("sore_throat", "горл", "перш"),
+    "chills": ("chills", "озноб", "дрож"),
+    "fatigue": ("fatigue", "устал", "слабост"),
+    "headache": ("headache", "головн"),
+    "nasal_congestion": ("nasal_congestion", "насморк", "заложен"),
+}
 
 
 class ConversationManager:
@@ -39,33 +49,12 @@ class ConversationManager:
             self._sessions[session_id] = session
             return session, True
 
-    def get(self, session_id: str) -> Optional[SessionState]:
-        with self._lock:
-            session = self._sessions.get(session_id)
-            if session is None:
-                return None
-            if time.time() - session.updated_at > self.settings.session_ttl_seconds:
-                del self._sessions[session_id]
-                return None
-            return session
-
     def reset(self, session_id: str) -> SessionState:
         now = time.time()
         with self._lock:
             session = SessionState(session_id=session_id, created_at=now, updated_at=now)
             self._sessions[session_id] = session
             return session
-
-    def cleanup_expired(self) -> int:
-        now = time.time()
-        with self._lock:
-            expired = [
-                sid for sid, s in self._sessions.items()
-                if now - s.updated_at > self.settings.session_ttl_seconds
-            ]
-            for sid in expired:
-                del self._sessions[sid]
-        return len(expired)
 
     @staticmethod
     def is_duplicate(session: SessionState, message_id: str) -> bool:
@@ -76,9 +65,13 @@ class ConversationManager:
         session.processed_message_ids.add(message_id)
 
     @staticmethod
-    def add_message(session: SessionState, role: str, content: str, message_id: Optional[str] = None) -> None:
-        session.history.append(ChatMessage(role=role, content=content, message_id=message_id))
+    def add_message(session: SessionState, role: str, content: str) -> None:
+        session.history.append(ChatMessage(role=role, content=content))
         session.updated_at = time.time()
+
+    @staticmethod
+    def _bump_max(current: Optional[int], value: int) -> int:
+        return value if current is None else max(current, value)
 
     @staticmethod
     def record_analysis(session: SessionState, analysis: NLPAnalysis) -> None:
@@ -101,21 +94,15 @@ class ConversationManager:
         if analysis.fever_duration_days is not None and not (
             other_person_fever and not analysis.fever_is_high
         ):
-            if session.fever_duration_days_max is None:
-                session.fever_duration_days_max = analysis.fever_duration_days
-            else:
-                session.fever_duration_days_max = max(
-                    session.fever_duration_days_max, analysis.fever_duration_days
-                )
+            session.fever_duration_days_max = ConversationManager._bump_max(
+                session.fever_duration_days_max, analysis.fever_duration_days
+            )
         if analysis.onset_speed is not None:
             session.onset_speed = analysis.onset_speed
         if analysis.symptom_duration_days is not None:
-            if session.symptom_duration_days_max is None:
-                session.symptom_duration_days_max = analysis.symptom_duration_days
-            else:
-                session.symptom_duration_days_max = max(
-                    session.symptom_duration_days_max, analysis.symptom_duration_days
-                )
+            session.symptom_duration_days_max = ConversationManager._bump_max(
+                session.symptom_duration_days_max, analysis.symptom_duration_days
+            )
         if analysis.age_years is not None:
             session.age_years = analysis.age_years
         if analysis.pregnancy is not None:
@@ -126,6 +113,45 @@ class ConversationManager:
         if analysis.immunocompromised:
             session.immunocompromised = True
         session.updated_at = time.time()
+
+    @staticmethod
+    def merge_llm_facts(session: SessionState, analysis: LLMAnalysis) -> None:
+        """Дополняет состояние тем, что NLP не распознал, но LLM извлёк.
+
+        Только аддитивно: существующие записи NLP не затираются, длительность
+        берётся максимумом, темп начала — первый распознанный. Длительность
+        лихорадки и опасные концепты не обогащаются: длительность болезни
+        ≠ длительность лихорадки, а 112/103 — только детерминированный путь.
+        """
+        if analysis.duration_days is not None:
+            session.symptom_duration_days_max = ConversationManager._bump_max(
+                session.symptom_duration_days_max, analysis.duration_days
+            )
+        if session.onset_speed is None and analysis.onset_speed is not None:
+            session.onset_speed = analysis.onset_speed
+        for entry in analysis.symptoms:
+            concept = ConversationManager._llm_symptom_concept(entry)
+            if concept is None or concept in session.accumulated_symptoms:
+                continue
+            session.accumulated_symptoms[concept] = DetectedSymptom(
+                concept=concept,
+                status="present",
+                subject="user",
+                temporality="current",
+                evidence="llm",
+            )
+        session.updated_at = time.time()
+
+    @staticmethod
+    def _llm_symptom_concept(entry: str) -> Optional[str]:
+        """Свободная формулировка LLM → машинный концепт или None."""
+        normalized = entry.strip().lower()
+        if normalized in _LLM_SYMPTOM_STEMS:
+            return normalized
+        for concept, stems in _LLM_SYMPTOM_STEMS.items():
+            if any(stem in normalized for stem in stems):
+                return concept
+        return None
 
     @staticmethod
     def set_emergency(session: SessionState, danger_type: str, subject: str = "user") -> None:

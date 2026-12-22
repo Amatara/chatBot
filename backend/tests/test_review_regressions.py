@@ -4,6 +4,7 @@ from app.config import Settings
 from app.services.conversation_manager import ConversationManager
 from app.services.danger_checker import DangerChecker
 from app.services.nlp_parser import NLPParser
+from app.services.llm_service import LLMService
 from app.services.response_generator import build_assistant_reply
 from app.schemas.symptoms import LLMAnalysis
 
@@ -150,9 +151,6 @@ def test_ollama_without_key_does_not_fall_back_to_mock():
 def test_openai_without_key_falls_back_to_mock():
     settings = Settings(llm_provider="openai", llm_api_key="")
     assert settings.effective_llm_provider == "mock"
-
-
-from app.services.llm_service import LLMService
 
 
 def test_lmstudio_without_key_does_not_fall_back_to_mock():

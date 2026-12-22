@@ -36,9 +36,6 @@ class Settings(BaseSettings):
     # OpenAI prefill не получает.
     llm_disable_thinking: bool = True
 
-    nlp_mode: str = "rules"  # rules | transformer
-    nlp_model_name: str = ""
-
     # Номера экстренной помощи захардкожены в response_generator.EMERGENCY_NUMBERS (112, 103) и не настраиваются через env.
     # Порог «высокой» температуры; значение подтверждается медицинским источником
     # и не является медицинской рекомендацией.

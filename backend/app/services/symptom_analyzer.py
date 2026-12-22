@@ -15,8 +15,8 @@ from typing import AsyncIterator, Optional
 from pydantic import ValidationError
 
 from ..prompts.system_prompt import SYSTEM_PROMPT
-from ..schemas.chat import ChatMessage, SessionState
-from ..schemas.symptoms import LLMAnalysis, NLPAnalysis
+from ..schemas.chat import SessionState
+from ..schemas.symptoms import LLMAnalysis
 from .llm_service import LLMError, LLMResponseError, LLMService, LLMUnavailableError, _extract_json
 
 logger = logging.getLogger(__name__)
@@ -138,17 +138,19 @@ class SymptomAnalyzer:
         self.llm = llm_service
         self.last_analysis: Optional[LLMAnalysis] = None
 
+    def _validate(self, data: object) -> LLMAnalysis:
+        """Валидирует сырые данные LLM и запоминает результат."""
+        try:
+            self.last_analysis = LLMAnalysis.model_validate(data)
+        except ValidationError as exc:
+            raise LLMResponseError(f"Некорректный ответ LLM: {exc}") from exc
+        return self.last_analysis
+
     async def analyze(
         self, session: SessionState, user_text: str, extracted: dict
     ) -> LLMAnalysis:
         """Не-streaming анализ с валидацией JSON."""
-        messages = build_messages(session, user_text, extracted)
-        try:
-            data = await self.llm.chat(messages)
-            self.last_analysis = LLMAnalysis.model_validate(data)
-            return self.last_analysis
-        except ValidationError as exc:
-            raise LLMResponseError(f"Некорректный ответ LLM: {exc}") from exc
+        return self._validate(await self.llm.chat(build_messages(session, user_text, extracted)))
 
     async def stream(
         self, session: SessionState, user_text: str, extracted: dict
@@ -173,12 +175,6 @@ class SymptomAnalyzer:
             # Reasoning-модель могла потратить бюджет токенов на reasoning_content
             # без единого content-дельты — повторяем не-стриминговым запросом.
             logger.warning("Streaming LLM returned no content; retrying non-streaming.")
-            try:
-                self.last_analysis = LLMAnalysis.model_validate(await self.llm.chat(messages))
-            except ValidationError as exc:
-                raise LLMResponseError(f"Некорректный ответ LLM: {exc}") from exc
+            self._validate(await self.llm.chat(messages))
             return
-        try:
-            self.last_analysis = LLMAnalysis.model_validate(_extract_json(full_text))
-        except ValidationError as exc:
-            raise LLMResponseError(f"Некорректный ответ LLM: {exc}") from exc
+        self._validate(_extract_json(full_text))

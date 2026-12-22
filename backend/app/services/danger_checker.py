@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 from ..config import Settings, get_settings
@@ -18,11 +18,9 @@ from ..schemas.symptoms import DetectedSymptom, NLPAnalysis
 class DangerResult:
     danger_detected: bool = False
     danger_type: Optional[str] = None
-    danger_concepts: list[str] = field(default_factory=list)
     danger_subject: str = "user"
     requires_clarification: bool = False
     clarification_question: Optional[str] = None
-    reason: str = ""
 
 
 def _is_present_current_user(symptom: Optional[DetectedSymptom]) -> bool:
@@ -46,9 +44,7 @@ class DangerChecker:
             return DangerResult(
                 danger_detected=True,
                 danger_type="shortness_of_breath",
-                danger_concepts=["shortness_of_breath"],
-                danger_subject=breath.subject if breath else "user",
-                reason="Обнаружено затруднение дыхания (одышка) в текущем сообщении или истории.",
+                danger_subject=breath.subject,
             )
 
         confusion = self._effective(analysis, session, "confusion")
@@ -56,9 +52,7 @@ class DangerChecker:
             return DangerResult(
                 danger_detected=True,
                 danger_type="confusion",
-                danger_concepts=["confusion"],
-                danger_subject=confusion.subject if confusion else "user",
-                reason="Обнаружена спутанность сознания.",
+                danger_subject=confusion.subject,
             )
 
         # fever_is_high уже отфильтрован по субъекту/временности/отрицанию в парсере.
@@ -73,9 +67,7 @@ class DangerChecker:
                 return DangerResult(
                     danger_detected=True,
                     danger_type="prolonged_high_temperature",
-                    danger_concepts=["temperature"],
                     danger_subject="user",
-                    reason=f"Высокая температура более {self.settings.fever_duration_danger_days} дней (указано: {duration} дн.).",
                 )
 
         if analysis.requires_clarification and analysis.clarification_question:
@@ -83,10 +75,9 @@ class DangerChecker:
                 danger_detected=False,
                 requires_clarification=True,
                 clarification_question=analysis.clarification_question,
-                reason="Сообщение неоднозначно; требуется уточнение.",
             )
 
-        return DangerResult(danger_detected=False, reason="Опасных признаков не обнаружено.")
+        return DangerResult(danger_detected=False)
 
     @staticmethod
     def _effective(analysis: NLPAnalysis, session: SessionState, concept: str) -> Optional[DetectedSymptom]:

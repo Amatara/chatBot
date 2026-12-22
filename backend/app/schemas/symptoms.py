@@ -16,7 +16,6 @@ _QUESTION_MARKER_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*")
 SymptomStatus = Literal["present", "absent", "unknown"]
 SymptomSubject = Literal["user", "other"]
 SymptomTemporality = Literal["current", "past", "hypothetical"]
-Confidence = Literal["high", "medium", "low"]
 
 
 class DetectedSymptom(BaseModel):
@@ -27,7 +26,6 @@ class DetectedSymptom(BaseModel):
     subject: SymptomSubject = Field(default="user", description="user — пользователь, other — другой человек")
     temporality: SymptomTemporality = Field(default="current", description="current / past / hypothetical")
     evidence: str = Field(..., description="Исходная формулировка пользователя")
-    confidence: Confidence = Field(default="high")
 
 
 class NLPAnalysis(BaseModel):
@@ -51,7 +49,6 @@ class NLPAnalysis(BaseModel):
     pregnancy: Optional[bool] = Field(default=None, description="Беременность: True/False, None — неизвестно")
     chronic_conditions: list[str] = Field(default_factory=list, description="Хронические болезни")
     immunocompromised: bool = Field(default=False, description="Ослабленный иммунитет")
-    raw_text: str = Field(default="", description="Исходный текст пользователя (не логируется)")
 
 
 class LLMAnalysis(BaseModel):
@@ -61,6 +58,11 @@ class LLMAnalysis(BaseModel):
     symptoms: list[str] = Field(default_factory=list)
     duration: Optional[str] = None
     temperature: Optional[str] = None
+    # Структурированные факты для обогащения состояния сессии, когда
+    # детерминированный NLP их не распознал («дня 4 назад» и т.п.).
+    # Только то, что пользователь прямо сообщил; догадок не допускаем.
+    duration_days: Optional[int] = Field(default=None, ge=0)
+    onset_speed: Optional[Literal["sudden", "gradual"]] = None
     missing_information: list[str] = Field(default_factory=list)
     next_questions: list[str] = Field(default_factory=list)
     recommendation: Literal["in_person_doctor_visit", "urgent_medical_help"]

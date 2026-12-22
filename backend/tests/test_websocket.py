@@ -1,4 +1,4 @@
-"""Интеграционные тесты WebSocket-сценариев из плана (14 сценариев).
+"""Интеграционные тесты WebSocket-сценариев из плана (26 тестов).
 
 LLM полностью подменён fake-объектом: тесты безопасности работают без сети.
 """
@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.services.llm_service import LLMUnavailableError
+from app.services.response_generator import LLM_UNAVAILABLE_REPLY
 
 
 class FakeLLMService:
@@ -105,6 +106,29 @@ class UncertainOpenLLMService(FakeLLMService):
         payload["classification"] = "uncertain"
         payload["next_questions"] = []
         payload["conversation_finished"] = False
+        # «Привет» — данных пока нет: симптомы пустые, иначе обогащение
+        # честно закрыло бы темы и fallback не сработал.
+        payload["symptoms"] = []
+        return payload
+
+
+class UncertainFinalLLMService(FakeLLMService):
+    """uncertain на финальном ходе диалога."""
+
+    def _payload(self):
+        payload = super()._payload()
+        payload["classification"] = "uncertain"
+        return payload
+
+
+class UncertainAskingLLMService(FakeLLMService):
+    """LLM всегда возвращает uncertain с одним новым вопросом (без тем)."""
+
+    def _payload(self):
+        payload = super()._payload()
+        payload["classification"] = "uncertain"
+        payload["next_questions"] = [f"Уточняющий вопрос номер {self.calls}?"]
+        payload["conversation_finished"] = False
         return payload
 
 
@@ -123,10 +147,39 @@ def test_uncertain_without_question_gets_fallback_question_batch(make_client):
         assert "4. Болит ли горло?" in reply
 
 
+class EnrichingLLMService(FakeLLMService):
+    """LLM извлекла факты, которые NLP не распознал в сообщении."""
+
+    def _payload(self):
+        payload = super()._payload()
+        payload["classification"] = "uncertain"
+        payload["next_questions"] = []
+        payload["conversation_finished"] = False
+        payload["symptoms"] = ["кашель"]
+        payload["duration_days"] = 4
+        payload["onset_speed"] = "sudden"
+        return payload
+
+
+def test_llm_enrichment_closes_topics_for_fallback_batch(make_client):
+    # NLP в «Задавай вопросы» ничего не нашёл; LLM подставила кашель,
+    # длительность 4 дня и внезапный дебют — fallback не переспрашивает
+    # ни кашель, ни темп начала болезни.
+    client = make_client(EnrichingLLMService())
+    with client.websocket_connect("/ws/chat/enrich-1") as ws:
+        ws.receive_json()
+        _send(ws, "Задавай вопросы")
+        events = _collect(ws, "assistant_message")
+        reply = events[-1]["reply"]
+        assert "1. Какая у вас сейчас температура?" in reply
+        assert "Есть ли у вас кашель?" not in reply
+        assert "внезап" not in reply.lower()
+
+
 def test_uncertain_reply_unambiguously_recommends_in_person_visit(make_client):
     # FakeLLMService возвращает explanation "Fake" без слова «очный»:
-    # рекомендация очного приёма должна добавляться детерминированно.
-    client = make_client(UncertainOpenLLMService())
+    # на финальном ходе рекомендация очного приёма добавляется детерминированно.
+    client = make_client(UncertainFinalLLMService())
     with client.websocket_connect("/ws/chat/uncertain-in-person-1") as ws:
         ws.receive_json()
         _send(ws, "Мне нехорошо")
@@ -134,7 +187,38 @@ def test_uncertain_reply_unambiguously_recommends_in_person_visit(make_client):
         final = events[-1]
         assert final["classification"] == "uncertain"
         assert final["recommendation"] == "in_person_doctor_visit"
+        assert final["conversation_finished"] is True
         assert "очного приёма" in final["reply"]
+
+
+def test_uncertain_fallback_turn_has_no_in_person_recommendation(make_client):
+    # Ход с уточняющим пакетом — не заключение: очного приёма в нём нет.
+    client = make_client(UncertainOpenLLMService())
+    with client.websocket_connect("/ws/chat/uncertain-asking-1") as ws:
+        ws.receive_json()
+        _send(ws, "Привет")
+        events = _collect(ws, "assistant_message")
+        final = events[-1]
+        assert final["conversation_finished"] is False
+        assert "1. Какая у вас сейчас температура?" in final["reply"]
+        assert "очного приёма" not in final["reply"]
+
+
+def test_uncertain_backstop_on_third_turn_concludes_once(make_client):
+    # Первые два хода — уточняющие (без очного приёма); на третьем backstop
+    # завершает диалог, и рекомендация очного приёма появляется ровно один раз.
+    client = make_client(UncertainAskingLLMService())
+    with client.websocket_connect("/ws/chat/uncertain-backstop-1") as ws:
+        ws.receive_json()
+        for turn in range(3):
+            _send(ws, "У меня кашель")
+            events = _collect(ws, "assistant_message")
+            if turn < 2:
+                assert events[-1]["conversation_finished"] is False
+                assert "очного приёма" not in events[-1]["reply"]
+            else:
+                assert events[-1]["conversation_finished"] is True
+                assert events[-1]["reply"].count("очного приёма") == 1
 
 
 class BatchQuestionsLLMService(FakeLLMService):
@@ -149,6 +233,8 @@ class BatchQuestionsLLMService(FakeLLMService):
             "Болит ли горло?",
         ]
         payload["conversation_finished"] = False
+        # LLM только спрашивает — симптомов пока не извлекла.
+        payload["symptoms"] = []
         return payload
 
 
@@ -213,7 +299,7 @@ def test_vague_input_gets_uncertain_or_question(make_client):
         ws.receive_json()
         _send(ws, "Мне немного нехорошо")
         events = _collect(ws, "assistant_message")
-        assert events[-1]["classification"] in {"uncertain", "flu_like", "not_flu_like"}
+        assert events[-1]["classification"] == "uncertain"
         assert events[-1]["recommendation"] == "in_person_doctor_visit"
 
 
@@ -323,6 +409,18 @@ def test_llm_unavailable_returns_technical_message(make_client):
         assert events[-1]["llm_unavailable"] is True
         assert events[-1]["classification"] == "uncertain"
         assert "не могу дать" in events[-1]["reply"]
+
+
+def test_llm_unavailable_reply_is_unchanged_terminal_message(make_client):
+    # Техническое сообщение при недоступности LLM — одноразовое терминальное,
+    # а не уточняющий ход: текст не трогаем.
+    fake = FakeLLMService(fail=True)
+    client = make_client(fake)
+    with client.websocket_connect("/ws/chat/down-2") as ws:
+        ws.receive_json()
+        _send(ws, "У меня температура и кашель")
+        events = _collect(ws, "assistant_message")
+        assert events[-1]["reply"] == LLM_UNAVAILABLE_REPLY
 
 
 def test_emergency_mode_persists(make_client):

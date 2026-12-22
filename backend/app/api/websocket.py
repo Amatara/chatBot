@@ -11,8 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections import deque
-from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -26,6 +26,7 @@ from ..schemas.websocket_events import (
     ProcessingEvent,
     SafetyAlert,
     SessionResetEvent,
+    UserMessage,
     event_to_dict,
 )
 from ..services.conversation_manager import ConversationManager
@@ -65,8 +66,6 @@ class _RateLimiter:
         self._stamps: deque[float] = deque()
 
     def allow(self, now: float) -> bool:
-        import time
-
         while self._stamps and now - self._stamps[0] > self.window:
             self._stamps.popleft()
         if len(self._stamps) >= self.limit:
@@ -103,8 +102,6 @@ async def _handle_user_message(
     text: str,
     rate_limiter: _RateLimiter,
 ) -> None:
-    import time
-
     if ConversationManager.is_duplicate(session, message_id):
         return  # дубль при переподключении
     ConversationManager.mark_processed(session, message_id)
@@ -122,8 +119,8 @@ async def _handle_user_message(
     danger = danger_checker.check(analysis, session)
     if danger.danger_detected:
         ConversationManager.set_emergency(session, danger.danger_type or "unknown", danger.danger_subject)
-        reply = build_safety_reply(danger.danger_type, subject=danger.danger_subject)
-        ConversationManager.add_message(session, "assistant", reply, message_id=message_id)
+        reply = build_safety_reply(subject=danger.danger_subject)
+        ConversationManager.add_message(session, "assistant", reply)
         await _send(
             websocket,
             SafetyAlert(
@@ -158,10 +155,10 @@ async def _handle_user_message(
         return
 
     await _send(websocket, ProcessingEvent(message_id=message_id))
-    ConversationManager.add_message(session, "user", text, message_id=message_id)
+    ConversationManager.add_message(session, "user", text)
 
     if danger.requires_clarification and danger.clarification_question:
-        ConversationManager.add_message(session, "assistant", danger.clarification_question, message_id=message_id)
+        ConversationManager.add_message(session, "assistant", danger.clarification_question)
         await _send(
             websocket,
             ClarificationRequired(message_id=message_id, reply=danger.clarification_question),
@@ -188,7 +185,7 @@ async def _handle_user_message(
         # JSON от LLM не получен (в streaming дельты уже ушли клиенту) —
         # безопасное техническое сообщение вместо ошибки после частичного вывода.
         logger.warning("LLM analysis failed: %s", exc)
-        ConversationManager.add_message(session, "assistant", LLM_UNAVAILABLE_REPLY, message_id=message_id)
+        ConversationManager.add_message(session, "assistant", LLM_UNAVAILABLE_REPLY)
         await _send(
             websocket,
             AssistantMessage(
@@ -207,6 +204,10 @@ async def _handle_user_message(
 
     # Ход LLM считаем ровно один раз (clarification / недоступность выше уже return).
     session.llm_turn_count += 1
+
+    # LLM подставляет то, что NLP не распарсил (дня N назад и т.п.) —
+    # только аддитивно, см. ConversationManager.merge_llm_facts.
+    ConversationManager.merge_llm_facts(session, llm_analysis)
 
     # Детерминированно отсекаем переспросы по накопленным признакам и заданным темам.
     assistant_history = [item.content for item in session.history if item.role == "assistant"]
@@ -250,7 +251,7 @@ async def _handle_user_message(
             session.asked_question_topics.update(topics_for_question(question))
 
     reply = build_assistant_reply(llm_analysis)
-    ConversationManager.add_message(session, "assistant", reply, message_id=message_id)
+    ConversationManager.add_message(session, "assistant", reply)
     await _send(
         websocket,
         AssistantMessage(
@@ -322,8 +323,6 @@ async def chat_websocket(websocket: WebSocket, session_id: str) -> None:
                 continue
 
             try:
-                from ..schemas.websocket_events import UserMessage
-
                 incoming = UserMessage.model_validate(payload)
             except ValidationError:
                 await _send(websocket, ErrorEvent(detail="Некорректное сообщение."))

@@ -9,13 +9,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Optional, Union
+from typing import Optional
 
-from ..schemas.symptoms import LLMAnalysis, MAX_QUESTIONS_PER_TURN
+from ..schemas.symptoms import LLMAnalysis, MAX_QUESTIONS_PER_TURN, _QUESTION_MARKER_RE
 
 __all__ = ["MAX_QUESTIONS_PER_TURN"]
-
-_QUESTION_MARKER_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*")
 
 
 def _clean_question(question: str) -> str:
@@ -44,12 +42,21 @@ _BADGE_HEADINGS = {
 _MISSING_ENUM_RE = re.compile(
     r"без данных о|недостают|не хватает|не уточн", re.IGNORECASE
 )
+# Предложения-рекомендации очного приёма: на ходе с вопросами их вычищаем
+# из explanation — очный приём это заключение, а не спам в каждом вопросе.
+_DOCTOR_RECOMMENDATION_RE = re.compile(
+    r"очного приёма|очный приём|очного приема|очный прием"
+    r"|очного осмотра|очный осмотр"
+    r"|обратиться к врачу|обратитесь к врачу|посетите врача|сходите к врачу"
+    r"|доктору|медицинск\w* специалист\w*|не откладывайте обращение",
+    re.IGNORECASE,
+)
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s*")
 _LIST_MARKER_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
-def _clean_explanation(text: str) -> str:
+def _clean_explanation(text: str, *, strip_doctor_recommendation: bool = False) -> str:
     """Механическая очистка explanation от LLM.
 
     Срезаем markdown-заголовки, списки и жирный шрифт; отбрасываем
@@ -58,6 +65,11 @@ def _clean_explanation(text: str) -> str:
     данные. Семантику (пересказ критериев) детерминистикой не ловим —
     это ответственность промпта. Пустой результат → вызывающий код
     подставит статический текст классификации.
+
+    При `strip_doctor_recommendation` дополнительно отбрасываем
+    предложения с рекомендацией очного приёма/обращения к врачу: ход
+    с вопросами не является заключением, а промпт на локальной модели
+    может не сработать.
     """
     lines: list[str] = []
     for raw_line in text.splitlines():
@@ -81,6 +93,9 @@ def _clean_explanation(text: str) -> str:
         for sentence in _SENTENCE_SPLIT_RE.split(joined)
         if sentence.strip(" .!?:").lower() not in _BADGE_HEADINGS
         and not _MISSING_ENUM_RE.search(sentence)
+        and not (
+            strip_doctor_recommendation and _DOCTOR_RECOMMENDATION_RE.search(sentence)
+        )
     ]
     return "\n".join(sentence.strip() for sentence in kept if sentence.strip())
 
@@ -118,10 +133,28 @@ CLASSIFICATION_TEXTS = {
         "не исключает заболевание или другие причины недомогания. При ухудшении самочувствия "
         "обратитесь к врачу."
     ),
+    # Нейтрально: рекомендация очного приёма — только финальному ходу,
+    # через UNCERTAIN_IN_PERSON_TEXT, а не в каждом ходе с вопросами.
     "uncertain": (
-        "По предоставленной информации недостаточно данных, чтобы оценить, похожи ли ваши "
-        "симптомы на грипп. Рекомендую обратиться к врачу для очного осмотра."
+        "По предоставленной информации пока недостаточно данных, чтобы оценить, "
+        "похожи ли ваши симптомы на грипп."
     ),
+}
+
+
+# Тексты для ходов с вопросами: без рекомендации очного приёма — она
+# только в заключении (см. CLASSIFICATION_TEXTS). Для `uncertain` совпадает
+# с финальным текстом: он уже нейтрален.
+CLASSIFICATION_ASKING_TEXTS = {
+    "flu_like": (
+        "По вашему описанию некоторые симптомы могут быть похожи на грипп. "
+        "Чтобы уточнить предварительную оценку, задам несколько вопросов."
+    ),
+    "not_flu_like": (
+        "По вашему описанию явного сходства с типичной картиной гриппа не выявлено. "
+        "Чтобы уточнить предварительную оценку, задам несколько вопросов."
+    ),
+    "uncertain": CLASSIFICATION_TEXTS["uncertain"],
 }
 
 
@@ -131,8 +164,9 @@ URGENT_RECOMMENDATION_TEXT = (
     "вызовите экстренную помощь."
 )
 
-# Детерминированная гарантия для «не уверен»: независимо от explanation LLM,
-# всегда однозначно рекомендуем очный приём (если «очный» уже не упомянут).
+# Детерминированная гарантия для финального хода при «не уверен»: независимо
+# от explanation LLM, однозначно рекомендуем очный приём (если точная фраза
+# уже не упомянута). На ходах с вопросами не добавляем — это заключение.
 UNCERTAIN_IN_PERSON_TEXT = (
     "Поскольку данных недостаточно для предварительной оценки, однозначно "
     "рекомендую обратиться к врачу для очного приёма."
@@ -150,25 +184,12 @@ def build_assistant_reply(analysis: LLMAnalysis) -> str:
     каждом вопросе — иначе он превращается в повторяющийся шум. Вопросы
     отдаём пронумерованным списком за один ход; при финальном ходе вопросы
     игнорируем, даже если модель прислала непустой список.
+    Рекомендацию очного приёма при `uncertain` добавляем только когда в
+    ходе нет вопросов (заключение), а на ходах с вопросами вычищаем её
+    из explanation — иначе фраза спамит в каждом сообщении опроса.
     """
-    parts: list[str] = []
-    if analysis.recommendation == "urgent_medical_help":
-        parts.append(URGENT_RECOMMENDATION_TEXT)
-    explanation = _clean_explanation(analysis.explanation or "")
-    if explanation:
-        parts.append(explanation)
-    else:
-        parts.append(CLASSIFICATION_TEXTS.get(analysis.classification, CLASSIFICATION_TEXTS["uncertain"]))
-    # Перед вопросами, чтобы рекомендация не терялась в опросе. Подавляем
-    # только при точной фразе «очного приёма»/«очный приём» — «очного осмотра» недостаточно.
-    joined = "\n\n".join(parts).lower()
-    if (
-        analysis.classification == "uncertain"
-        and analysis.recommendation != "urgent_medical_help"
-        and "очного приёма" not in joined
-        and "очный приём" not in joined
-    ):
-        parts.append(UNCERTAIN_IN_PERSON_TEXT)
+    # Вопросы считаем первыми: «есть ли вопросы» определяет, финальный
+    # это ход (заключение) или ход опроса.
     # Защита в глубину: websocket может менять next_questions через
     # model_copy, минуя валидаторы схемы. Дедуплицируем и режем пакет.
     questions: list[str] = []
@@ -182,6 +203,37 @@ def build_assistant_reply(analysis: LLMAnalysis) -> str:
             questions.append(cleaned)
             if len(questions) >= MAX_QUESTIONS_PER_TURN:
                 break
+    parts: list[str] = []
+    if analysis.recommendation == "urgent_medical_help":
+        parts.append(URGENT_RECOMMENDATION_TEXT)
+    explanation = _clean_explanation(
+        analysis.explanation or "",
+        # Для urgent не вычищаем: предложение о срочном обращении к врачу —
+        # не спам очного приёма, а часть срочного объяснения.
+        strip_doctor_recommendation=bool(questions)
+        and analysis.recommendation != "urgent_medical_help",
+    )
+    if explanation:
+        parts.append(explanation)
+    elif questions:
+        parts.append(
+            CLASSIFICATION_ASKING_TEXTS.get(
+                analysis.classification, CLASSIFICATION_ASKING_TEXTS["uncertain"]
+            )
+        )
+    else:
+        parts.append(CLASSIFICATION_TEXTS.get(analysis.classification, CLASSIFICATION_TEXTS["uncertain"]))
+    # Только заключение (нет вопросов): перед блоком самопомощи. Подавляем
+    # только при точной фразе «очного приёма»/«очный приём» — «очного осмотра» недостаточно.
+    joined = "\n\n".join(parts).lower()
+    if (
+        analysis.classification == "uncertain"
+        and analysis.recommendation != "urgent_medical_help"
+        and not questions
+        and "очного приёма" not in joined
+        and "очный приём" not in joined
+    ):
+        parts.append(UNCERTAIN_IN_PERSON_TEXT)
     if questions:
         numbered = "\n".join(f"{i}. {question}" for i, question in enumerate(questions, start=1))
         parts.append(
@@ -333,12 +385,9 @@ def filter_asked_questions(
 EMERGENCY_NUMBERS: list[str] = ["112", "103"]
 
 
-def _format_emergency_numbers(emergency_numbers: Union[str, Sequence[str]]) -> str:
+def _format_emergency_numbers(emergency_numbers: Sequence[str]) -> str:
     """Форматирует номера экстренной помощи: «по номеру 911» / «по номерам 112 и 103»."""
-    numbers = [emergency_numbers] if isinstance(emergency_numbers, str) else list(emergency_numbers)
-    numbers = [str(number).strip() for number in numbers if str(number).strip()]
-    if not numbers:
-        numbers = ["112"]
+    numbers = [str(number).strip() for number in emergency_numbers if str(number).strip()]
     if len(numbers) == 1:
         return f"по номеру {numbers[0]}"
     if len(numbers) == 2:
@@ -346,10 +395,7 @@ def _format_emergency_numbers(emergency_numbers: Union[str, Sequence[str]]) -> s
     return f"по номерам {', '.join(numbers[:-1])} и {numbers[-1]}"
 
 
-def build_safety_reply(
-    danger_type: Optional[str],
-    subject: str = "user",
-) -> str:
+def build_safety_reply(subject: str = "user") -> str:
     """Программное экстренное предупреждение (без обращения к LLM)."""
     numbers_text = _format_emergency_numbers(EMERGENCY_NUMBERS)
     if subject == "other":
