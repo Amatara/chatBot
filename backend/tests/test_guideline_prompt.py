@@ -178,6 +178,20 @@ def test_build_assistant_reply_numbers_question_batch():
     assert SELF_CARE_BLOCK not in reply
 
 
+def test_questions_precede_explanation_on_asking_turn():
+    # На ходе опроса вопрос к пользователю идёт первым, пояснение — под ним.
+    analysis = LLMAnalysis(
+        classification="uncertain",
+        recommendation="in_person_doctor_visit",
+        explanation="Пока ничего не известно о ваших симптомах.",
+        next_questions=["Есть ли у вас повышенная температура?"],
+    )
+    reply = build_assistant_reply(analysis)
+    assert reply.index("Ответьте, пожалуйста") < reply.index(
+        "Пока ничего не известно о ваших симптомах."
+    )
+
+
 def test_build_assistant_reply_ignores_questions_on_final_turn():
     analysis = LLMAnalysis(
         classification="flu_like",

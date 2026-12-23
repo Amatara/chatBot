@@ -183,7 +183,10 @@ def build_assistant_reply(analysis: LLMAnalysis) -> str:
     добавляем только на финальном ходу (без уточняющих вопросов), а не на
     каждом вопросе — иначе он превращается в повторяющийся шум. Вопросы
     отдаём пронумерованным списком за один ход; при финальном ходе вопросы
-    игнорируем, даже если модель прислала непустой список.
+    игнорируем, даже если модель прислала непустой список. На ходах опроса
+    блок вопросов идёт первым, а пояснение (explanation или статичный текст
+    классификации) — под вопросами: вступление не должно прятать вопрос
+    к пользователю.
     Рекомендацию очного приёма при `uncertain` добавляем только когда в
     ходе нет вопросов (заключение), а на ходах с вопросами вычищаем её
     из explanation — иначе фраза спамит в каждом сообщении опроса.
@@ -213,35 +216,36 @@ def build_assistant_reply(analysis: LLMAnalysis) -> str:
         strip_doctor_recommendation=bool(questions)
         and analysis.recommendation != "urgent_medical_help",
     )
-    if explanation:
-        parts.append(explanation)
-    elif questions:
-        parts.append(
-            CLASSIFICATION_ASKING_TEXTS.get(
-                analysis.classification, CLASSIFICATION_ASKING_TEXTS["uncertain"]
-            )
-        )
-    else:
-        parts.append(CLASSIFICATION_TEXTS.get(analysis.classification, CLASSIFICATION_TEXTS["uncertain"]))
-    # Только заключение (нет вопросов): перед блоком самопомощи. Подавляем
-    # только при точной фразе «очного приёма»/«очный приём» — «очного осмотра» недостаточно.
-    joined = "\n\n".join(parts).lower()
-    if (
-        analysis.classification == "uncertain"
-        and analysis.recommendation != "urgent_medical_help"
-        and not questions
-        and "очного приёма" not in joined
-        and "очный приём" not in joined
-    ):
-        parts.append(UNCERTAIN_IN_PERSON_TEXT)
     if questions:
+        # Ход опроса: вопрос к пользователю — первым, пояснение и статус
+        # классификации уводим под вопросы, чтобы вступление не спорило с ними.
         numbered = "\n".join(f"{i}. {question}" for i, question in enumerate(questions, start=1))
-        parts.append(
-            "Ответьте, пожалуйста, на несколько вопросов — можно не по порядку "
-            f"и не на все сразу:\n{numbered}"
-        )
-    elif analysis.recommendation != "urgent_medical_help":
-        parts.append(SELF_CARE_BLOCK)
+        parts.append(f"Ответьте, пожалуйста, на несколько вопросов:\n{numbered}")
+        if explanation:
+            parts.append(explanation)
+        else:
+            parts.append(
+                CLASSIFICATION_ASKING_TEXTS.get(
+                    analysis.classification, CLASSIFICATION_ASKING_TEXTS["uncertain"]
+                )
+            )
+    else:
+        if explanation:
+            parts.append(explanation)
+        else:
+            parts.append(CLASSIFICATION_TEXTS.get(analysis.classification, CLASSIFICATION_TEXTS["uncertain"]))
+        # Только заключение (нет вопросов): перед блоком самопомощи. Подавляем
+        # только при точной фразе «очного приёма»/«очный приём» — «очного осмотра» недостаточно.
+        joined = "\n\n".join(parts).lower()
+        if (
+            analysis.classification == "uncertain"
+            and analysis.recommendation != "urgent_medical_help"
+            and "очного приёма" not in joined
+            and "очный приём" not in joined
+        ):
+            parts.append(UNCERTAIN_IN_PERSON_TEXT)
+        if analysis.recommendation != "urgent_medical_help":
+            parts.append(SELF_CARE_BLOCK)
     return "\n\n".join(parts)
 
 

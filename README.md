@@ -11,13 +11,14 @@
 
 ## Быстрый старт
 
-```bash
-cp .env.example .env   # при необходимости: LLM_API_KEY и т.д.
-docker compose up --build
-```
-
-- Frontend: http://localhost:8080
-- Backend health: http://localhost:8000/api/health
+1. **Спулить проект** и перейти в него: `git pull` (или `git clone <url>`).
+2. **Создать `.env` из шаблона** и добавить данные LLM: `cp .env.example .env`, затем
+   заполнить `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` (или `LLM_BASE_URL` — для локальной
+   модели; примеры значений внутри `.env.example`).
+3. **Собрать и запустить**: `docker compose up -d --build` — поднимет backend и frontend
+   (nginx) одной командой; после правок в коде тоже запускайте с `--build`.
+4. **Открыть в браузере**: http://localhost:8080/ — чат работает сразу.
+   Health backend для проверки: http://localhost:8000/api/health
 
 Без `LLM_API_KEY` автоматически используется `mock`-провайдер — детерминированная
 демо-логика по извлечённым признакам (не медицинская классификация). Для реальной

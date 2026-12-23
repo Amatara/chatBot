@@ -7,10 +7,15 @@ const NUMBERED_LINE_RE = /^\s*\d+[.)]\s+(.*)$/;
  * Разбивает текст ответа на блоки: абзацы по пустым строкам и серии
  * пронумерованных строк («1. …», «2. …») — в <ol>. Одиночные переносы
  * внутри абзаца сохраняются через white-space: pre-wrap на пузыре.
+ * Перед первым текстовым блоком, идущим сразу после списка, вставляется
+ * разделительная черта <hr>: она отделяет пояснение бота от вопросов опроса.
  */
 function renderMessageText(text: string): ReactNode[] {
   const blocks: ReactNode[] = [];
   const paragraphs = text.split(/\n\s*\n/);
+  let prevBlockIsList = false;
+  let dividerInserted = false;
+
   paragraphs.forEach((paragraph, paragraphIndex) => {
     const lines = paragraph.split('\n');
     let pendingText: string[] = [];
@@ -18,8 +23,15 @@ function renderMessageText(text: string): ReactNode[] {
 
     const flushText = () => {
       if (pendingText.length > 0) {
+        if (prevBlockIsList && !dividerInserted) {
+          blocks.push(
+            <hr key={`hr-${paragraphIndex}-${blocks.length}`} className="chat-message__divider" />,
+          );
+          dividerInserted = true;
+        }
         blocks.push(<p key={`p-${paragraphIndex}-${blocks.length}`}>{pendingText.join('\n')}</p>);
         pendingText = [];
+        prevBlockIsList = false;
       }
     };
     const flushList = () => {
@@ -32,6 +44,7 @@ function renderMessageText(text: string): ReactNode[] {
           </ol>,
         );
         pendingList = [];
+        prevBlockIsList = true;
       }
     };
 
@@ -62,9 +75,6 @@ export function ChatMessage({
   return (
     <div className={`chat-message chat-message--${isUser ? 'user' : 'assistant'}`}>
       <div className="chat-message__bubble">
-        {message.classification && classificationLabels[message.classification] && (
-          <span className="classification-badge">{classificationLabels[message.classification]}</span>
-        )}
         {message.streaming && !message.text ? (
           <span className="typing-indicator typing-indicator--inline" aria-label="Формируется ответ">
             <span />
@@ -73,6 +83,9 @@ export function ChatMessage({
           </span>
         ) : (
           renderMessageText(message.text)
+        )}
+        {message.classification && classificationLabels[message.classification] && (
+          <span className="classification-badge">{classificationLabels[message.classification]}</span>
         )}
       </div>
     </div>
