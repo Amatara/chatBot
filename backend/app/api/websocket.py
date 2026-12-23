@@ -40,9 +40,11 @@ from ..services.response_generator import (
     build_assistant_reply,
     build_emergency_reminder,
     build_safety_reply,
+    deterministic_final_classification,
     fallback_questions,
     filter_asked_questions,
     topics_for_question,
+    unanswered_key_topics,
 )
 from ..services.symptom_analyzer import SymptomAnalyzer
 from ..services.symptom_extractor import SymptomExtractor
@@ -253,7 +255,18 @@ async def _handle_user_message(
         for question in llm_analysis.next_questions:
             session.asked_question_topics.update(topics_for_question(question))
 
-    reply = build_assistant_reply(llm_analysis)
+    # B+C: финальный ход без вопросов — детерминированный вердикт вместо
+    # заевшего uncertain и раскрытие спрашенных, но неотвеченных тем.
+    # Вердикт выводим только по зафиксированным фактам сессии.
+    unanswered: tuple[str, ...] = ()
+    if llm_analysis.conversation_finished and not llm_analysis.next_questions:
+        if llm_analysis.classification == "uncertain":
+            verdict = deterministic_final_classification(session)
+            if verdict is not None:
+                llm_analysis = llm_analysis.model_copy(update={"classification": verdict})
+        unanswered = tuple(unanswered_key_topics(session))
+
+    reply = build_assistant_reply(llm_analysis, unanswered_topics=unanswered)
     ConversationManager.add_message(session, "assistant", reply)
     await _send(
         websocket,

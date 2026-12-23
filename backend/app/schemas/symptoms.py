@@ -71,10 +71,40 @@ class SymptomCorrection(BaseModel):
     status: Literal["present", "absent"]
 
 
+# Служебные значения схемы, которые локальная модель иногда лепит в текст
+# пользователю («Пока известно: elevated температура…»). Детерминированная
+# гарантия: в user-facing тексте этих токенов быть не должно — переводим.
+_ENUM_TOKEN_RU: dict[str, str] = {
+    "elevated": "повышенная",
+    "subfebrile": "субфебрильная",
+    "normal": "нормальная",
+    "unknown": "неизвестная",
+    "sudden": "внезапное",
+    "gradual": "постепенное",
+}
+_ENUM_TOKEN_RE = re.compile(r"\b(" + "|".join(_ENUM_TOKEN_RU) + r")\b", re.IGNORECASE)
+
+
+def _ru_enum_token(match: "re.Match[str]") -> str:
+    token = match.group(1)
+    ru = _ENUM_TOKEN_RU[token.lower()]
+    return ru.capitalize() if token[0].isupper() else ru
+
+
+def _de_enum(text: str) -> str:
+    """Заменяет служебные токены схемы на русские эквиваленты (по границам слов)."""
+    return _ENUM_TOKEN_RE.sub(_ru_enum_token, text)
+
+
 class LLMAnalysis(BaseModel):
     """Структурированный ответ основной LLM (JSON-контракт)."""
 
-    classification: Literal["flu_like", "not_flu_like", "uncertain"]
+    # Дефолты вместо обязательности: локальная модель может опустить поле —
+    # один пропуск не должен ронять весь ход в «LLM недоступна». Дефолты
+    # безопасны: uncertain продолжает опрос (финал решает B+C), очный приём —
+    # консервативная рекомендация по умолчанию; urgent остаётся за явным
+    # ответом модели и детерминированным Danger Checker.
+    classification: Literal["flu_like", "not_flu_like", "uncertain"] = "uncertain"
     symptoms: list[str] = Field(default_factory=list)
     duration: Optional[str] = None
     temperature: Optional[str] = None
@@ -95,7 +125,12 @@ class LLMAnalysis(BaseModel):
     immunocompromised: bool = False
     missing_information: list[str] = Field(default_factory=list)
     next_questions: list[str] = Field(default_factory=list)
-    recommendation: Literal["in_person_doctor_visit", "urgent_medical_help"]
+    # Безопасный дефолт: пропуск поля моделью не должен ронять ход в
+    # «LLM недоступна». очный приём — консервативная рекомендация; срочность
+    # всегда доводится до пользователя, когда модель её явно вернула.
+    recommendation: Literal["in_person_doctor_visit", "urgent_medical_help"] = (
+        "in_person_doctor_visit"
+    )
     explanation: str = ""
     conversation_finished: bool = False
 
@@ -146,4 +181,18 @@ class LLMAnalysis(BaseModel):
             if len(unique) >= MAX_QUESTIONS_PER_TURN:
                 break
         self.next_questions = unique
+        return self
+
+    @model_validator(mode="after")
+    def _sanitize_enum_leaks(self) -> "LLMAnalysis":
+        """Детерминированная гарантия: пользователь не видит служебных значений схемы.
+
+        Локальная модель может продублировать enum-значение в тексте
+        («Пока известно: elevated температура…») — заменяем на русские
+        эквиваленты в user-facing полях (explanation, next_questions).
+        """
+        if self.explanation:
+            self.explanation = _de_enum(self.explanation)
+        if self.next_questions:
+            self.next_questions = [_de_enum(question) for question in self.next_questions]
         return self

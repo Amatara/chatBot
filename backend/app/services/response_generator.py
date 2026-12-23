@@ -11,7 +11,9 @@ import re
 from collections.abc import Sequence
 from typing import Optional
 
+from ..schemas.chat import SessionState
 from ..schemas.symptoms import LLMAnalysis, MAX_QUESTIONS_PER_TURN, _QUESTION_MARKER_RE
+from .symptom_analyzer import _TOPIC_LABELS
 
 __all__ = ["MAX_QUESTIONS_PER_TURN"]
 
@@ -173,7 +175,7 @@ UNCERTAIN_IN_PERSON_TEXT = (
 )
 
 
-def build_assistant_reply(analysis: LLMAnalysis) -> str:
+def build_assistant_reply(analysis: LLMAnalysis, unanswered_topics: Sequence[str] = ()) -> str:
     """Ответ пользователя из валидированного анализа LLM.
 
     Рекомендацию urgent_medical_help не затираем общим текстом классификации:
@@ -234,6 +236,11 @@ def build_assistant_reply(analysis: LLMAnalysis) -> str:
             parts.append(explanation)
         else:
             parts.append(CLASSIFICATION_TEXTS.get(analysis.classification, CLASSIFICATION_TEXTS["uncertain"]))
+        # C: на финальном ходу признаём спрашенные, но оставшиеся без ответа
+        # темы — пользователь видит, какие данные не попали в оценку.
+        disclosure = build_unanswered_disclosure(unanswered_topics)
+        if disclosure:
+            parts.append(disclosure)
         # Только заключение (нет вопросов): перед блоком самопомощи. Подавляем
         # только при точной фразе «очного приёма»/«очный приём» — «очного осмотра» недостаточно.
         joined = "\n\n".join(parts).lower()
@@ -388,6 +395,87 @@ def filter_asked_questions(
             continue
         kept.append(question)
     return kept
+
+
+# ------------------------------------------------- B+C: финальный вердикт
+
+_TOPIC_LABEL_BY_KEY: dict[str, str] = dict(_TOPIC_LABELS)
+
+# Темы-симптомы: у которых есть concept в accumulated_symptoms.
+_SYMPTOM_TOPIC_KEYS: frozenset[str] = frozenset(
+    topic for topic, concept, _fragments in _QUESTION_TOPICS if concept is not None
+)
+
+# Характерные симптомы для критерия flu_like (см. системный промпт): не менее
+# трёх из них плюс «маркер» — лихорадка >= 38.0 или ломота.
+_CHARACTERISTIC_TOPICS: frozenset[str] = frozenset(
+    {"temperature", "cough", "muscle_pain", "headache", "chills", "fatigue"}
+)
+
+
+def _topic_answered(topic: str, concept: Optional[str], session: SessionState) -> bool:
+    """Есть ли по теме ответ в состоянии сессии."""
+    if concept is not None:
+        return concept in session.accumulated_symptoms
+    if topic == "onset_speed":
+        return session.onset_speed is not None or session.symptom_duration_days_max is not None
+    if topic == "age":
+        return session.age_years is not None
+    if topic == "pregnancy":
+        return session.pregnancy is not None
+    # chronic_conditions / immunocompromised: ответ «нет» неотличим от
+    # отсутствие ответа (поля по умолчанию пустые) — не раскрываем эти темы.
+    return True
+
+
+def unanswered_key_topics(session: SessionState) -> list[str]:
+    """C: спрашенные, но оставшиеся без ответа темы — человекочитаемые ярлыки.
+
+    Тема считается отвеченной, если в состоянии сессии есть по ней факт.
+    Порядок — как в `_QUESTION_TOPICS`.
+    """
+    result: list[str] = []
+    for topic, concept, _fragments in _QUESTION_TOPICS:
+        if topic not in session.asked_question_topics:
+            continue
+        if not _topic_answered(topic, concept, session):
+            result.append(_TOPIC_LABEL_BY_KEY.get(topic, topic))
+    return result
+
+
+def deterministic_final_classification(session: SessionState) -> Optional[str]:
+    """B: детерминированный финальный вердикт по критериям системного промпта.
+
+    flu_like — есть маркер (лихорадка >= 38.0 или ломота) и не менее трёх
+    характерных симптомов present. not_flu_like — пользователь ответил хотя бы
+    на один симптом-вопрос, но маркеров нет. Если ответов о симптомах нет
+    вовсе или критерий не достигается (маркер есть, но характерных меньше трёх)
+    — None: оставляем uncertain LLM.
+    """
+    answered = set(session.accumulated_symptoms) & _SYMPTOM_TOPIC_KEYS
+    if not answered:
+        return None
+    present = {
+        concept
+        for concept, symptom in session.accumulated_symptoms.items()
+        if symptom.status == "present"
+    }
+    hallmarks = session.fever_high_seen or "muscle_pain" in present
+    if hallmarks and len(present & _CHARACTERISTIC_TOPICS) >= 3:
+        return "flu_like"
+    if not hallmarks:
+        return "not_flu_like"
+    return None
+
+
+def build_unanswered_disclosure(topics: Sequence[str]) -> str:
+    """Абзац-признание о неотвеченных вопросах для финального ответа (C)."""
+    if not topics:
+        return ""
+    return (
+        f"Остались без ответа вопросы по темам: {', '.join(topics)}. "
+        "Предварительная оценка ограничена."
+    )
 
 
 # 112 — общий (ЕС), 103 — скорая помощь РФ. Фиксированы, не настраиваются
