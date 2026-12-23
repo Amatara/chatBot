@@ -206,13 +206,11 @@ async def _handle_user_message(
         await _send(websocket, ErrorEvent(message_id=message_id))
         return
 
-    # Ход LLM считаем ровно один раз (clarification / недоступность выше уже return).
-    session.llm_turn_count += 1
-
-    # LLM подставляет то, что NLP не распарсил (дня N назад и т.п.) и
-    # исправляет явные ошибки разбора текущего сообщения —
+    # LLM подставляет то, что NLP не распарсил (дня N назад и т.п.),
+    # фиксирует отрицания ответов без ключевых слов («нет. 2 да. 3 нет»)
+    # и исправляет явные ошибки разбора текущего сообщения —
     # см. ConversationManager.merge_llm_facts.
-    ConversationManager.merge_llm_facts(session, llm_analysis, analysis)
+    ConversationManager.merge_llm_facts(session, llm_analysis)
 
     # Детерминированно отсекаем переспросы по накопленным признакам и заданным темам.
     assistant_history = [item.content for item in session.history if item.role == "assistant"]
@@ -226,14 +224,14 @@ async def _handle_user_message(
     if filtered_questions != llm_analysis.next_questions:
         llm_analysis = llm_analysis.model_copy(update={"next_questions": filtered_questions})
 
-    # «Недостаточно данных»: пока есть неопрошенные ключевые темы,
-    # опрос не обрываем — подставляем fallback-пакет. Завершаем только
-    # когда fallback пуст (все темы закрыты) либо после трёх ходов LLM
-    # при отсутствии неопрошенных тем. Раньше счётчик ходов >= 3 всегда
-    # обрывал диалог, даже если ключевые темы ещё не были заданы.
-    if llm_analysis.classification == "uncertain" and (
-        session.llm_turn_count >= 3
-        or (not llm_analysis.next_questions and not llm_analysis.conversation_finished)
+    # «Недостаточно данных»: опрос не обрываем, пока LLM задаёт вопросы.
+    # Финализируем только когда она перестала спрашивать: подставляем
+    # fallback-пакет неопрошенных тем; если он пуст (все темы закрыты) —
+    # завершаем диалог. Жёсткого лимита ходов больше нет.
+    if (
+        llm_analysis.classification == "uncertain"
+        and not llm_analysis.next_questions
+        and not llm_analysis.conversation_finished
     ):
         questions = fallback_questions(
             session.accumulated_symptoms,

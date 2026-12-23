@@ -23,7 +23,8 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     llm_api_key: str = ""
     llm_base_url: str = ""  # пусто -> значение по умолчанию провайдера
-    llm_timeout: float = 30.0
+    # Жёстко зашитые значения (не вынесены в .env намеренно):
+    llm_timeout: float = 120.0
     llm_max_retries: int = 2
     llm_max_tokens: int = 3072  # запас для reasoning-моделей (LM Studio и др.)
     llm_streaming: bool = True

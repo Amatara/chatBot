@@ -26,7 +26,7 @@ _LLM_SYMPTOM_STEMS: dict[str, tuple[str, ...]] = {
     "muscle_pain": ("muscle_pain", "ломот", "мышечн", "боль в мышцах"),
     "sore_throat": ("sore_throat", "горл", "перш"),
     "chills": ("chills", "озноб", "дрож"),
-    "fatigue": ("fatigue", "устал", "слабост"),
+    "fatigue": ("fatigue", "устал", "слабост", "утомляем"),
     "headache": ("headache", "головн"),
     "nasal_congestion": ("nasal_congestion", "насморк", "заложен"),
 }
@@ -115,21 +115,21 @@ class ConversationManager:
         session.updated_at = time.time()
 
     @staticmethod
-    def merge_llm_facts(
-        session: SessionState,
-        analysis: LLMAnalysis,
-        nlp_analysis: Optional[NLPAnalysis] = None,
-    ) -> None:
-        """Дополняет и проверяет состояние тем, что извлёк LLM.
+    def merge_llm_facts(session: SessionState, analysis: LLMAnalysis) -> None:
+        """Дополняет состояние фактами из структурированного ответа LLM.
 
         Дополнение аддитивное: длительность берётся максимумом, темп начала —
         первый распознанный, факторы риска заполняются только недостающие.
-        Проверка (`nlp_corrections`) — единственное исключение: статус
-        неопасного концепта из текущего сообщения NLP исправляется, если
-        LLM явно указал противоречие; концепты прошлых ходов и свободный
-        список `symptoms` (только present) не переписываются. Длительность
-        лихорадки и опасные концепты не трогаем: 112/103 — только
-        детерминированный путь Danger Checker до LLM.
+        `nlp_corrections` — единственный канал статусов `absent` (список
+        `symptoms` несёт только present), поэтому поправки принимаются
+        безусловно: схема `SymptomCorrection` уже ограничивает концепты
+        восемью неопасными, а статус — present/absent. Безусловность важна
+        для ответов пользователя без ключевых слов («нет. 2 да. 3 нет»):
+        NLP их не распознаёт, и только LLM знает, на какой вопрос отвечает
+        пользователь. Свободный список `symptoms` не переписывает уже
+        известные концепты. Длительность лихорадки и опасные концепты не
+        трогаем: 112/103 — только детерминированный путь Danger Checker
+        до LLM.
         """
         if analysis.duration_days is not None:
             session.symptom_duration_days_max = ConversationManager._bump_max(
@@ -146,21 +146,7 @@ class ConversationManager:
                 session.chronic_conditions.append(condition)
         if analysis.immunocompromised:
             session.immunocompromised = True
-        if nlp_analysis is None:
-            current_concepts: Optional[set[str]] = None
-        else:
-            current_concepts = {
-                symptom.concept
-                for symptom in nlp_analysis.detected_symptoms
-                if symptom.subject == "user"
-                and symptom.temporality == "current"
-                and symptom.status in {"present", "absent"}
-            }
         for correction in analysis.nlp_corrections:
-            if correction.concept not in session.accumulated_symptoms:
-                continue
-            if current_concepts is not None and correction.concept not in current_concepts:
-                continue
             session.accumulated_symptoms[correction.concept] = DetectedSymptom(
                 concept=correction.concept,
                 status=correction.status,

@@ -37,8 +37,5 @@ class SessionState(BaseModel):
     # Темы вопросов, уже заданных на прошлых ходах. Явное состояние, а не
     # поиск по истории: не зависит от её усечения.
     asked_question_topics: set[str] = Field(default_factory=set)
-    # Ходы, на которых LLM вернула валидный анализ; backstop «не продлевать
-    # uncertain» считается только по ним.
-    llm_turn_count: int = 0
     created_at: float = 0.0
     updated_at: float = 0.0
